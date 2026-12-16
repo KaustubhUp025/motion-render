@@ -3,7 +3,9 @@
 // from other music is not mixed, and naming the take again brings the first score back.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadScript, loadTiming, writeTiming } from "../skills/motion-render/scripts/work.ts";
 import { decodeMono } from "../skills/motion-render/scripts/signal.ts";
@@ -14,8 +16,30 @@ import {
   savedTake,
   writeWav,
 } from "../skills/motion-render/scripts/score.ts";
-import { runScore, scoreInput } from "../skills/motion-render/scripts/beatcli.ts";
+import { runScore, runSync, scoreInput } from "../skills/motion-render/scripts/beatcli.ts";
 import { drumTrack, tempDir, workDir } from "./helpers.ts";
+
+const CLI = join(import.meta.dirname, "..", "skills", "motion-render", "scripts", "cli.ts");
+
+// Set by a test: runs around the next read of the music "score" plays (decodeStereo).
+const played = vi.hoisted(() => ({
+  around: undefined as ((read: () => void) => void) | undefined,
+}));
+vi.mock("../skills/motion-render/scripts/signal.ts", async (load) => {
+  const real = await load<typeof import("../skills/motion-render/scripts/signal.ts")>();
+  return {
+    ...real,
+    decodeStereo: (file: string, filter?: string): Float32Array => {
+      const around = played.around;
+      played.around = undefined;
+      let x = new Float32Array();
+      const read = (): void => void (x = real.decodeStereo(file, filter));
+      if (around) around(read);
+      else read();
+      return x;
+    },
+  };
+});
 
 const BPM = 120,
   BAR = 240 / BPM;
@@ -92,6 +116,7 @@ describe("a score from a file in audio/choices", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
   afterEach(() => {
+    played.around = undefined;
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -162,6 +187,59 @@ describe("a score from a file in audio/choices", () => {
     expect(stale(dir)).toThrow(/no score yet/);
     await runScore(dir);
     expect(stale(dir)).not.toThrow();
+  });
+
+  it("plays the music it measured while other music is put under its name", async () => {
+    const { dir, bars } = work();
+    const alt = { file: "audio/choices/alt.wav", bars: `0-${bars - 1}` };
+    const path = join(dir, alt.file);
+    writeWav(drumTrack(BPM, 0.347, LOUD), path);
+    const measured = readFileSync(path);
+    score(dir, alt);
+    await runScore(dir);
+    const first = made(dir);
+    const other = join(tempDir(), "other.wav");
+    writeWav(drumTrack(BPM, 0.3, LOUD), other);
+    // other music under the name only while the score is played, the measured file back after it
+    played.around = (read) => {
+      writeFileSync(path, readFileSync(other));
+      read();
+      writeFileSync(path, measured);
+    };
+    await runScore(dir);
+    expect(made(dir)).toEqual(first);
+    // left there: no score for build, and no copy of the music left behind
+    played.around = (read) => {
+      writeFileSync(path, readFileSync(other));
+      read();
+    };
+    await expect(runScore(dir)).rejects.toThrow(/alt\.wav changed while it was scored/);
+    expect(stale(dir)).toThrow(/no score yet/);
+    expect(readdirSync(tmpdir()).filter((f) => f.startsWith("mr-choice-"))).toEqual([]);
+  });
+
+  it("gives preview and sync no hits of a score made from other music or another take", async () => {
+    const { dir, bars } = work();
+    const take = { take: 1, bars: `4-${3 + bars}` };
+    const alt = { file: "audio/choices/alt.wav", bars: `0-${bars - 1}` };
+    writeWav(drumTrack(BPM, 0.347, LOUD), join(dir, alt.file));
+    score(dir, alt);
+    await runScore(dir);
+    const refused = async (): Promise<void> => {
+      const old = /changed since the score was made: run "motion-render score/;
+      const preview = spawnSync(process.execPath, [CLI, "preview", dir], { encoding: "utf8" });
+      expect(preview.stderr).toMatch(old);
+      await expect(runSync(dir, join(dir, "film.mp4"))).rejects.toThrow(old);
+    };
+    // other music under the same name
+    writeWav(drumTrack(BPM, 0.3, LOUD), join(dir, alt.file));
+    await refused();
+    // back to the take, then to the file again, each before "score"
+    score(dir, take);
+    await refused();
+    await runScore(dir);
+    score(dir, alt);
+    await refused();
   });
 
   it("reads only a plain audio file in the work's audio/choices", async () => {
