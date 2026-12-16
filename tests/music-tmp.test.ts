@@ -307,3 +307,58 @@ describe("what to move after takes failed while saving", () => {
     expect(read(dir, "kept-take1.mp3.tmp")).toBe("paid");
   });
 });
+
+// Before asking, a run names every file it stops on at once: moving what it names lets the next run go
+// on, rather than stopping again on a file it did not name.
+describe("the check before asking, with an old file and a .tmp of the same music", () => {
+  it("names the old take and the .tmp of the same number together, and only the .tmp with --new", async () => {
+    const dir = beatWork();
+    let n = 0;
+    gemini.fetch.mockImplementation(async () => (++n === 2 ? blocked() : song(`take-${n}`)));
+    await bgmTakes(dir, loadScript(dir), 120, TIMING);
+    writeFileSync(join(dir, "audio", "bgm", "take2.mp3"), "old");
+    writeFileSync(join(dir, "audio", "bgm", "take2.mp3.tmp"), "left");
+    gemini.fetch.mockClear();
+
+    const message = await bgmTakes(dir, loadScript(dir), 120, TIMING).catch(
+      (e: Error) => e.message
+    );
+    expect(message).toContain("audio/bgm/take2.mp3.tmp");
+    expect(message).toMatch(/audio\/bgm\/take2\.mp3[^.]/);
+    expect(message).toMatch(/makes takes 2 \(\$0\.10 with lyria-4\)/);
+    const fresh = await bgmTakes(dir, loadScript(dir), 120, TIMING, true).catch(
+      (e: Error) => e.message
+    );
+    expect(fresh).toContain("audio/bgm/take2.mp3.tmp");
+    expect(fresh).not.toMatch(/audio\/bgm\/take2\.mp3[^.]/);
+    expect(gemini.fetch).not.toHaveBeenCalled();
+
+    moveAway(dir, ["take2.mp3", "take2.mp3.tmp"]);
+    gemini.fetch.mockImplementation(async () => song("take-2"));
+    const next = await bgmTakes(dir, loadScript(dir), 120, TIMING);
+    expect(gemini.fetch).toHaveBeenCalledTimes(1);
+    expect(next.made).toHaveLength(4);
+    expect(read(dir, "kept-take2.mp3")).toBe("old");
+  });
+
+  it("names the unlisted piece and its .tmp together, and only the .tmp with --new", async () => {
+    const dir = workDir(SCRIPT);
+    writeFileSync(join(dir, "audio", "bgm.mp3"), "old");
+    writeFileSync(join(dir, "audio", "bgm.mp3.tmp"), "left");
+    gemini.fetch.mockImplementation(async () => song("new"));
+
+    const message = await bgm(dir, loadScript(dir), 30).catch((e: Error) => e.message);
+    expect(message).toContain("audio/bgm.mp3.tmp");
+    expect(message).toMatch(/audio\/bgm\.mp3[^.]/);
+    const fresh = await bgm(dir, loadScript(dir), 30, true).catch((e: Error) => e.message);
+    expect(fresh).toContain("audio/bgm.mp3.tmp");
+    expect(fresh).not.toMatch(/audio\/bgm\.mp3[^.]/);
+    expect(gemini.fetch).not.toHaveBeenCalled();
+
+    for (const f of ["bgm.mp3", "bgm.mp3.tmp"])
+      renameSync(join(dir, "audio", f), join(dir, `kept-${f}`));
+    await bgm(dir, loadScript(dir), 30);
+    expect(gemini.fetch).toHaveBeenCalledTimes(1);
+    expect(read(dir, "kept-bgm.mp3")).toBe("old");
+  });
+});

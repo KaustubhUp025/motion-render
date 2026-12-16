@@ -224,21 +224,56 @@ describe("a piece that fails or comes back without usable audio", () => {
     expect(existsSync(join(dir, "audio", "bgm.json"))).toBe(false);
   });
 
-  it("reads a blocked answer's finish reason too", async () => {
+  // Google's Lyria pages name only a safety block with no audio as free, so only SAFETY is called so.
+  const noAudio = (body: object) => async () => new Response(JSON.stringify(body), { status: 200 });
+  it.each([
+    ["a blocked prompt", { promptFeedback: { blockReason: "SAFETY" } }],
+    ["a blocked answer", { candidates: [{ finishReason: "SAFETY" }] }],
+  ])("says a safety block, from %s, was not billed", async (_, body) => {
     const dir = workDir(SCRIPT);
-    gemini.fetch.mockImplementation(
-      async () =>
-        new Response(
-          JSON.stringify({
-            candidates: [{ finishReason: "RECITATION", finishMessage: "too close to a song" }],
-          }),
-          { status: 200 }
-        )
-    );
+    gemini.fetch.mockImplementation(noAudio(body));
     await expect(bgm(dir, loadScript(dir), 30)).rejects.toThrow(
-      /blocked \(RECITATION: too close to a song\)/
+      /blocked \(SAFETY\)\. Blocked requests are not billed.*rewrite the direction/s
     );
     expect(gemini.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [
+      "RECITATION: too close to a song",
+      { candidates: [{ finishReason: "RECITATION", finishMessage: "too close to a song" }] },
+    ],
+    ["PROHIBITED_CONTENT", { candidates: [{ finishReason: "PROHIBITED_CONTENT" }] }],
+    ["MAX_TOKENS", { candidates: [{ finishReason: "MAX_TOKENS" }] }],
+    ["OTHER", { candidates: [{ finishReason: "OTHER" }] }],
+    ["BLOCKLIST", { promptFeedback: { blockReason: "BLOCKLIST" } }],
+  ])("names %s without calling it free, and does not ask again", async (reason, body) => {
+    const dir = workDir(SCRIPT);
+    gemini.fetch.mockImplementation(noAudio(body));
+    const message = await bgm(dir, loadScript(dir), 30).catch((e: Error) => e.message);
+    expect(message).toContain(`(${reason})`);
+    expect(message).toMatch(/may already have been billed/);
+    expect(message).not.toMatch(/not billed/);
+    expect(message).toMatch(/To try again: motion-render bgm .* \(\$0\.10 with lyria-4\)/);
+    expect(gemini.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("says a take stopped for another reason than safety may have been billed", async () => {
+    const dir = beatWork();
+    let n = 0;
+    gemini.fetch.mockImplementation(async () =>
+      ++n === 2
+        ? new Response(JSON.stringify({ candidates: [{ finishReason: "RECITATION" }] }), {
+            status: 200,
+          })
+        : song(`take-${n}`)
+    );
+    const { lines } = await bgmTakes(dir, loadScript(dir), 120, TIMING);
+    const said = lines.join("\n");
+    expect(said).toMatch(/take 2: .*\(RECITATION\)/);
+    expect(said).not.toMatch(/not billed/);
+    expect(said).toMatch(/a take not stopped by the safety filters may already have been billed/);
+    expect(gemini.fetch).toHaveBeenCalledTimes(4);
   });
 });
 
@@ -277,7 +312,7 @@ describe("the takes of a beat-synced film", () => {
     expect(gemini.fetch).toHaveBeenCalledTimes(4);
     expect(first.made).toEqual(["audio/bgm/take1.mp3", "audio/bgm/take3.mp3"]);
     expect(first.lines.join("\n")).toMatch(
-      /2 of 4 takes failed \(take 2: .*blocked.*; take 4: .*no answer in 300s.*\)\. Takes 1, 3 are kept\. "motion-render bgm .*" makes only the missing ones \(\$0\.20 with lyria-4\); a take that was not blocked may already have been billed\./
+      /2 of 4 takes failed \(take 2: .*blocked.*; take 4: .*no answer in 300s.*\)\. Takes 1, 3 are kept\. "motion-render bgm .*" makes only the missing ones \(\$0\.20 with lyria-4\); a take not stopped by the safety filters may already have been billed\./
     );
     expect(bgmJson(dir)).toMatchObject({
       takes: first.made,
