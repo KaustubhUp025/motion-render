@@ -240,8 +240,8 @@ describe("the tempo a saved take was measured at", () => {
         new RegExp(`take 1 was measured at 119\\.8 BPM, the film is at ${bpm}: run`)
       );
     }
-    // two bars are enough to tell 0.2 BPM apart, at the fastest tempo too (the tempo they show is
-    // only as near as two starts to the ms tell it)
+    // two bars stored at 200 (1.200 s apart) and at 199.8 rounded furthest (1.202 s) are each over
+    // 1 ms from the other tempo's bar, so both ways stop (the tempo shown is as near as the ms tell)
     for (const [was, bpm] of [
       [200, 199.8],
       [199.8, 200],

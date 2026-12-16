@@ -215,9 +215,9 @@ function checkTakeTempo(work: string, script: Script, take: Take, bpm: number): 
 }
 
 // The tempo a take was measured at when it is not `bpm`. A take records it. An older one is told by
-// its bar starts, stored to the ms: its first and last are (bars - 1) bars of 240 / bpm s apart, up
-// to 1 ms of rounding at the two ends, so a span 2 ms off is always told apart: 0.2 BPM is 2 ms a
-// bar at about 155 BPM and 1.2 ms at 200, so two bars tell it below that, three anywhere in 60-200.
+// its first and last bar starts, stored to the ms: it passes while their span is within 1 ms (the
+// rounding of the two ends) of (bars - 1) * 240 / bpm. Rounding can move a span toward the film's
+// tempo, so a take of few bars or at a near tempo can pass unseen.
 // With no or one bar it tells no tempo and is scored as before.
 function measuredAt(take: Take, bpm: number): number | undefined {
   if (take.targetBpm !== undefined) return take.targetBpm === bpm ? undefined : take.targetBpm;
