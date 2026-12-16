@@ -34,13 +34,12 @@ Narration and sound effects are billed apart from these.
 
 What Google's pages say:
 
-- **Blocked requests are not billed.** A request that the safety filters block and that returns no audio is not charged ([Music generation: Pricing and billing](https://aistudio.google.com/docs/music-generation#billing)).
-- **A response stopped for another reason is not billed.** The [billing FAQ](https://aistudio.google.com/docs/billing#am-i-charged-for-failed-requests) says that an HTTP 200 response whose `finishReason` is not `STOP`, `MAX_TOKENS`, `CONTINUATION` or `SAFETY`, such as `RECITATION`, is not billed when it comes back as one whole response rather than as a stream. motion-render asks for music as one whole response (`generateContent`, not streamed), so this applies to it. The same FAQ says that HTTP 4xx and 5xx errors are not billed.
+- **Safety blocks are not billed.** A request that the safety filters block and that returns no audio is not charged ([Music generation: Pricing and billing](https://aistudio.google.com/docs/music-generation#billing)). This is the only case of no audio that Google's Lyria pages name as free. motion-render says a request was not billed only when the response gives `SAFETY` as the reason.
 - **Each editing turn is billed.** Lyria 4 bills every turn that returns a song at $0.10: inpainting, extending, covers, lyric edits and stem edits. motion-render does not use editing turns: each piece and each take is one request.
 
-What Google's pages do not say:
+What Google's pages do not say for Lyria:
 
-- **A timeout, a dropped connection, or a response with no audio and no reason given.** Whether these are billed is not known: the request may have reached Google and made music that never arrived. motion-render treats them as possibly billed and shows the cost of trying again.
+- **Any other request that returns no audio.** Whether it is billed has not been confirmed: a response stopped for another reason, such as `RECITATION`, `PROHIBITED_CONTENT` or `MAX_TOKENS`, an HTTP 4xx or 5xx error, a timeout, a dropped connection, or a response with no audio and no reason. The [billing FAQ](https://aistudio.google.com/docs/billing#am-i-charged-for-failed-requests) says when such failures are free of charge, but its table is written for input and output tokens, and Lyria is billed at a flat price per song, so it does not settle what a Lyria request costs. motion-render shows the reason, says the request may have been billed, shows the cost of trying again, and does not send it again on its own.
 
 How motion-render sends requests:
 

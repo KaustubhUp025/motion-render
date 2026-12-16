@@ -34,13 +34,12 @@ Google は要求 1 回ごとに、曲の長さに関わらず定額で課金す�
 
 Google のページに書かれていること:
 
-- **ブロックされた要求は課金されない。** 安全フィルタで止められ、音声が返らなかった要求は課金されない（[音楽生成: 料金と課金](https://aistudio.google.com/docs/music-generation#billing)）。
-- **ほかの理由で止まった応答も課金されない。** [課金の FAQ](https://aistudio.google.com/docs/billing#am-i-charged-for-failed-requests) によると、HTTP 200 の応答で `finishReason` が `STOP`・`MAX_TOKENS`・`CONTINUATION`・`SAFETY` 以外（`RECITATION` など）のとき、ストリームでなく 1 つの応答として返ったものは課金されない。motion-render は曲を 1 つの応答で受け取る（`generateContent`。ストリームは使わない）ので、これに当たる。同じ FAQ には、HTTP 4xx・5xx のエラーは課金されないとも書かれている。
+- **安全フィルタで止められた要求は課金されない。** 安全フィルタで止められ、音声が返らなかった要求は課金されない（[音楽生成: 料金と課金](https://aistudio.google.com/docs/music-generation#billing)）。Google の Lyria のページが、音声の返らない要求のうち無料と明記しているのはこれだけ。motion-render が「課金されない」と表示するのは、応答の理由が `SAFETY` のときだけ。
 - **編集は 1 回ごとに課金される。** Lyria 4 は、曲を返す編集（一部の作り直し、延長、カバー、歌詞の編集、楽器パートの編集）を 1 回ごとに 0.10 ドルで課金する。motion-render は編集を使わない。1 曲・1 候補が要求 1 回にあたる。
 
-Google のページに書かれていないこと:
+Lyria について Google のページに書かれていないこと:
 
-- **時間切れ、通信断、理由の書かれていない音声の無い応答。** 課金されるかは分からない。要求が Google に届いて曲が作られ、届かなかっただけの場合がありうる。motion-render は課金された恐れがあるものとして扱い、やり直す費用を表示する。
+- **ほかの理由で音声が返らなかった要求。** 課金されるかは確認できていない。対象は、`RECITATION`・`PROHIBITED_CONTENT`・`MAX_TOKENS` などほかの理由で止まった応答、HTTP 4xx・5xx のエラー、時間切れ、通信断、理由の書かれていない音声の無い応答。[課金の FAQ](https://aistudio.google.com/docs/billing#am-i-charged-for-failed-requests) には失敗が無料になる条件が書かれているが、その表は入力・出力のトークン単位で書かれている。Lyria は 1 曲ごとの定額なので、この表から Lyria の要求の料金は決まらない。motion-render は理由を表示し、課金された恐れがあること、やり直す費用を示し、自分では送り直さない。
 
 motion-render の送り方:
 
