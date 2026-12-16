@@ -34,12 +34,12 @@ Narration and sound effects are billed apart from these.
 
 What Google's pages say:
 
-- **Safety blocks are not billed.** A request that the safety filters block and that returns no audio is not charged ([Music generation: Pricing and billing](https://aistudio.google.com/docs/music-generation#billing)). This is the only case of no audio that Google's Lyria pages name as free. motion-render says a request was not billed only when the response gives `SAFETY` as the reason.
+- **Lyria 4 does not bill safety blocks.** In its Lyria 4 section, Google says a request that the safety filters block and that returns no audio is not charged ([Music generation: Pricing and billing](https://aistudio.google.com/docs/music-generation#billing)). This is the only case of no audio that Google's Lyria pages name as free. For Lyria 3.5 they give only the price, $0.08 per song ([Pricing: Lyria 3.5](https://aistudio.google.com/docs/pricing#lyria-3-5)). motion-render says a request was not billed only when the model is `lyria-4` and the response gives `SAFETY` as the reason.
 - **Each editing turn is billed.** Lyria 4 bills every turn that returns a song at $0.10: inpainting, extending, covers, lyric edits and stem edits. motion-render does not use editing turns: each piece and each take is one request.
 
 What Google's pages do not say for Lyria:
 
-- **Any other request that returns no audio.** Whether it is billed has not been confirmed: a response stopped for another reason, such as `RECITATION`, `PROHIBITED_CONTENT` or `MAX_TOKENS`, an HTTP 4xx or 5xx error, a timeout, a dropped connection, or a response with no audio and no reason. The [billing FAQ](https://aistudio.google.com/docs/billing#am-i-charged-for-failed-requests) says when such failures are free of charge, but its table is written for input and output tokens, and Lyria is billed at a flat price per song, so it does not settle what a Lyria request costs. motion-render shows the reason, says the request may have been billed, shows the cost of trying again, and does not send it again on its own.
+- **Any other request that returns no audio.** Whether it is billed has not been confirmed: a safety block on `lyria-3.5` or any model other than `lyria-4`, a response stopped for another reason, such as `RECITATION`, `PROHIBITED_CONTENT` or `MAX_TOKENS`, an HTTP 4xx or 5xx error, a timeout, a dropped connection, or a response with no audio and no reason. The [billing FAQ](https://aistudio.google.com/docs/billing#am-i-charged-for-failed-requests) says when such failures are free of charge, but its table is written for input and output tokens, and Lyria is billed at a flat price per song, so it does not settle what a Lyria request costs. motion-render shows the reason, says the request may have been billed, shows the cost of trying again, and does not send it again on its own.
 
 How motion-render sends requests:
 

@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { generateAudio, MUSIC } from "./audio.ts";
+import { blockIsFree, generateAudio, MUSIC } from "./audio.ts";
 import { holdingBgm } from "./bgmlock.ts";
 import { inParallel } from "./inorder.ts";
 import { errorMessage, isRecord, readJson, type Json } from "./json.ts";
@@ -422,7 +422,9 @@ function failedLines(
   model: string
 ): string[] {
   const head = `bgm: ${failed.length} of ${TAKES} takes failed (${failed.join("; ")}). Takes ${numbers(takes.map(takeNumber))} are kept`;
-  const billed = "a take not stopped by the safety filters may already have been billed.";
+  const billed = blockIsFree(model)
+    ? "a take not stopped by the safety filters may already have been billed."
+    : `on ${model} any failed take, one the safety filters blocked too, may already have been billed.`;
   const blocked = blockedLines(work, ns, false, model);
   if (!blocked.length)
     return [

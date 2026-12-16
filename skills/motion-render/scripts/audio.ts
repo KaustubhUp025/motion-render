@@ -237,16 +237,20 @@ function stopReason(json: unknown): { reason: string; text: string } | null {
   };
 }
 
+// Whether `model` does not bill a request its safety filters block. Google's Lyria pages say so in
+// Lyria 4's section only; for Lyria 3.5 they give the price alone.
+export const blockIsFree = (model: string): boolean => model === "lyria-4";
+
 // What a paid request that came back without audio for `stop` costs. Google's Lyria pages name only a
-// safety block with no audio as free, so any other reason may have been billed.
+// safety block with no audio on Lyria 4 as free, so any other reason or model may have been billed.
 function stopError(model: string, stop: { reason: string; text: string }): Error {
-  return stop.reason === "SAFETY"
-    ? new Error(
-        `${model}: the request was blocked (${stop.text}). Blocked requests are not billed; asking the same again would be blocked again, so rewrite the direction`
-      )
-    : new Error(
-        `${model}: the request was stopped without audio (${stop.text}). ${ONCE}; asking the same again would likely be stopped again, so rewrite the direction`
-      );
+  if (stop.reason === "SAFETY")
+    return new Error(
+      `${model}: the request was blocked (${stop.text}). ${blockIsFree(model) ? "Blocked requests are not billed" : "Not asked again: Google names a blocked request free only on lyria-4, so whether this one was billed is not known"}; asking the same again would be blocked again, so rewrite the direction`
+    );
+  return new Error(
+    `${model}: the request was stopped without audio (${stop.text}). ${ONCE}; asking the same again would likely be stopped again, so rewrite the direction`
+  );
 }
 
 const timedOut = (e: unknown): boolean => field(e, "name") === "TimeoutError";

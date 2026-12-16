@@ -63,7 +63,7 @@ The BGM needs the paid tier: Lyria has no free tier. Each piece is billed per re
 | `lyria-4` (default) | $0.10     | $0.10                  | $0.40               |
 | `lyria-3.5`         | $0.08     | $0.08                  | $0.32               |
 
-These are the costs of new music only. Running `bgm` again for the same direction costs nothing, since the saved music is kept. A take made again after a failure, a piece made with `--new`, narration and sound effects are billed on top. Requests the safety filters block are not billed. How the two models compare, and what is and is not billed: [lyria-pricing.md](lyria-pricing.md).
+These are the costs of new music only. Running `bgm` again for the same direction costs nothing, since the saved music is kept. A take made again after a failure, a piece made with `--new`, narration and sound effects are billed on top. Requests the safety filters block are not billed on `lyria-4`; whether they are on `lyria-3.5` is not known. How the two models compare, and what is and is not billed: [lyria-pricing.md](lyria-pricing.md).
 
 ## If the key leaks
 
