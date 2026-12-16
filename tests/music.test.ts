@@ -24,6 +24,28 @@ const blocked = (): Response =>
   new Response(JSON.stringify({ promptFeedback: { blockReason: "SAFETY" } }), { status: 200 });
 const timeout = (): Promise<Response> =>
   Promise.reject(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+// The connection dropped: whether Google took the request cannot be told.
+const dropped = (): Promise<Response> => Promise.reject(new TypeError("fetch failed"));
+const garbled = (): Response => new Response("<html>502 Bad Gateway</html>", { status: 200 });
+const failing = (status: number): Response =>
+  new Response(JSON.stringify({ error: { message: "Internal error" } }), { status });
+const busy = (delay: string): Response =>
+  new Response(
+    JSON.stringify({
+      error: { code: 429, message: "Resource exhausted", details: [{ retryDelay: delay }] },
+    }),
+    { status: 429 }
+  );
+// Answers that bring back no music: each is asked once, and none is asked again.
+const NO_MUSIC: [string, () => Response | Promise<Response>][] = [
+  ["only text", () => answer([{ text: "only a plan" }])],
+  ["only an image", () => answer([audio("png", "image/png")])],
+  ["empty audio", () => answer([audio("")])],
+  ["a dropped connection", dropped],
+  ["an answer that is not JSON", garbled],
+  ["HTTP 500", () => failing(500)],
+  ["HTTP 400", () => failing(400)],
+];
 
 let fetchMock: ReturnType<typeof vi.fn>;
 const sent = (i: number) => {
@@ -41,6 +63,7 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -146,7 +169,7 @@ describe("the plain film's piece", () => {
     expect(lines[0]).toMatch(/\(lyria-3\.5\).*script\.json now asks for lyria-4/);
   });
 
-  it("does not ask again for a blocked request, and still retries an answer without audio", async () => {
+  it("does not ask again for a blocked request, nor for an answer without audio", async () => {
     const dir = workDir(SCRIPT);
     fetchMock.mockImplementation(async () => blocked());
     await expect(bgm(dir, loadScript(dir), 30)).rejects.toThrow(
@@ -157,8 +180,77 @@ describe("the plain film's piece", () => {
 
     fetchMock.mockClear();
     fetchMock.mockImplementation(async () => answer([{ text: "only a plan" }]));
-    await expect(bgm(dir, loadScript(dir), 30)).rejects.toThrow(/no audio in the response/);
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await expect(bgm(dir, loadScript(dir), 30)).rejects.toThrow(
+      /no audio in the response\. Not asked again: .*may already have been billed/s
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves the first audio part that holds sound, past an image and an empty audio part", async () => {
+    const dir = workDir(SCRIPT);
+    fetchMock.mockImplementation(async () =>
+      answer([
+        { text: "[0:00 - 0:08] Intro" },
+        audio("png", "image/png"),
+        audio(""),
+        audio("mp3"),
+      ])
+    );
+    const { made } = await bgm(dir, loadScript(dir), 30);
+    expect(made).toBe(join(dir, "audio", "bgm.mp3"));
+    expect(read(dir, "audio", "bgm.mp3")).toBe("mp3");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(NO_MUSIC)(
+    "asks once on %s, and leaves the kept piece and bgm.json as they were",
+    async (_, reply) => {
+      const dir = workDir(SCRIPT);
+      fetchMock.mockImplementation(async () => song("first"));
+      await bgm(dir, loadScript(dir), 30);
+      const before = read(dir, "audio", "bgm.json");
+      fetchMock.mockReset();
+      fetchMock.mockImplementation(reply);
+
+      await expect(bgm(dir, loadScript(dir), 30, true)).rejects.toThrow(
+        /Not asked again: .*billed.*\nNothing was saved; audio\/bgm\.mp3 is as it was\. To try again: motion-render bgm .* --new \(\$0\.10 with lyria-4\)/s
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(read(dir, "audio", "bgm.mp3")).toBe("first");
+      expect(read(dir, "audio", "bgm.json")).toBe(before);
+      expect(read(dir, "audio", "bgm.plan.txt")).toContain("[0:08 - 0:45] Body");
+    }
+  );
+
+  it("waits as long as a rate limit asks before asking again", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    const dir = workDir(SCRIPT);
+    let n = 0;
+    fetchMock.mockImplementation(async () => (++n === 1 ? busy("7s") : song("mp3")));
+    const piece = bgm(dir, loadScript(dir), 30);
+    await vi.advanceTimersByTimeAsync(6_900);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(200);
+    await piece;
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(read(dir, "audio", "bgm.mp3")).toBe("mp3");
+  });
+
+  it("stops once rate limits have used up their 180 s, without asking again at once", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    const dir = workDir(SCRIPT);
+    fetchMock.mockImplementation(async () => busy("60s"));
+    const failed = bgm(dir, loadScript(dir), 30).then(
+      () => null,
+      (e: unknown) => e
+    );
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(String(await failed)).toMatch(/HTTP 429 .*\nNothing was saved/s);
+    // three waits of 60 s, and the fourth 429 ends it
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(existsSync(join(dir, "audio", "bgm.json"))).toBe(false);
   });
 
   it("reads a blocked answer's finish reason too", async () => {
@@ -261,6 +353,41 @@ describe("the takes of a beat-synced film", () => {
     );
   });
 
+  it("asks each take once whatever went wrong, saves only real audio, and fills in only the gaps next time", async () => {
+    const dir = beatWork();
+    let n = 0;
+    // takes start in order 1-4: 1 brings only its plan, 2 loses its connection, 3 has an image before
+    // its audio, 4 comes back whole
+    fetchMock.mockImplementation(async () => {
+      n++;
+      if (n === 1) return answer([{ text: "plan only" }]);
+      if (n === 2) return dropped();
+      if (n === 3) return answer([audio("png", "image/png"), audio(""), audio("take-3")]);
+      return song("take-4");
+    });
+    const first = await bgmTakes(dir, loadScript(dir), 120, TIMING);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(first.made).toEqual(["audio/bgm/take3.mp3", "audio/bgm/take4.mp3"]);
+    expect(read(dir, "audio", "bgm", "take3.mp3")).toBe("take-3");
+    expect(first.lines.join("\n")).toMatch(
+      /2 of 4 takes failed \(take 1: .*no audio in the response.*; take 2: .*fetch failed.*\)\. Takes 3, 4 are kept\. "motion-render bgm .*" makes only the missing ones \(\$0\.20 with lyria-4\)/
+    );
+    expect(meta(dir).takes).toEqual(first.made);
+
+    fetchMock.mockReset();
+    fetchMock.mockImplementation(async () => song("again"));
+    const second = await bgmTakes(dir, loadScript(dir), 120, TIMING);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(second.made).toHaveLength(4);
+    expect(read(dir, "audio", "bgm", "take1.mp3")).toBe("again");
+    expect(read(dir, "audio", "bgm", "take2.mp3")).toBe("again");
+    expect(read(dir, "audio", "bgm", "take3.mp3")).toBe("take-3");
+
+    fetchMock.mockClear();
+    await bgmTakes(dir, loadScript(dir), 120, TIMING);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("makes four new takes when score.txt or bpm changed, or --new asks for them", async () => {
     const dir = beatWork();
     fetchMock.mockImplementation(async () => song("t"));
@@ -334,6 +461,11 @@ describe("narration and sound effects keep their own waits", () => {
         new Response(JSON.stringify({ candidates: [{ finishReason: "OTHER" }] }), { status: 200 })
     );
     await expect(narrate(dir, loadScript(dir))).rejects.toThrow(/no audio in the response/);
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+
+    fetchMock.mockClear();
+    fetchMock.mockImplementation(dropped);
+    await expect(narrate(dir, loadScript(dir))).rejects.toThrow(/fetch failed/);
     expect(fetchMock).toHaveBeenCalledTimes(6);
   });
 });
