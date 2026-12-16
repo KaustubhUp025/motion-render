@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadScript, loadTiming, writeTiming } from "../skills/motion-render/scripts/work.ts";
 import { writeKitTiming } from "../skills/motion-render/scripts/kit.ts";
-import { decodeMono } from "../skills/motion-render/scripts/signal.ts";
+import { decodeMono, SR } from "../skills/motion-render/scripts/signal.ts";
 import { measureTempo } from "../skills/motion-render/scripts/tempo.ts";
 import {
   measureTake,
@@ -414,6 +414,47 @@ describe("the tempo of the hits a film is drawn from", () => {
     await runScore(file);
     expect(check(file)).not.toThrow();
     expect(scoreInput(file, loadScript(file), -20).gain).toBeGreaterThan(0);
+  });
+
+  it("scores only at the tempo the scenes were laid out at, and comes back to the first", async () => {
+    const { dir, bars } = work();
+    const take = { take: 1, bars: `4-${3 + bars}` };
+    score(dir, take);
+    await runScore(dir);
+    const first = made(dir);
+    const before = loadTiming(dir).total;
+    const seconds = (): number => decodeMono(join(dir, "audio", "score.wav")).length / SR;
+    expect(seconds()).toBeCloseTo(before, 2);
+
+    // 100 BPM in script.json before narrate: refused before the score or the kit is touched
+    const refused =
+      /script\.json 100, timing\.json 120: run "motion-render narrate .*" to lay the scenes out at script\.json's tempo, then "motion-render score /;
+    score(dir, take, 100);
+    await expect(runScore(dir)).rejects.toThrow(refused);
+    expect(made(dir)).toEqual(first);
+    // a file too, before it is measured
+    const file = scored();
+    const files = made(file.dir);
+    log = [];
+    score(file.dir, file.alt, 100);
+    await expect(runScore(file.dir)).rejects.toThrow(refused);
+    expect(log).toEqual([]);
+    expect(made(file.dir)).toEqual(files);
+
+    // narrate, then score: the new length and hits
+    writeTiming(dir, loadScript(dir));
+    await runScore(dir);
+    const after = loadTiming(dir).total;
+    expect(after).toBeGreaterThan(before);
+    expect(seconds()).toBeCloseTo(after, 2);
+    expect(JSON.parse(readFileSync(join(dir, "audio", "hits.json"), "utf8")).bpm).toBe(100);
+    expect(check(dir)).not.toThrow();
+
+    // back to 120 the same way: the first score again
+    score(dir, take);
+    writeTiming(dir, loadScript(dir));
+    await runScore(dir);
+    expect(made(dir)).toEqual(first);
   });
 
   it("gives a film with no bpm left none of the old hits", async () => {

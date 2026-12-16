@@ -1,7 +1,8 @@
 // When each character of the narration is said (#59): measured on each scene's WAV, given to the
 // page for film.word, and checked against the film's stops.
 import { describe, expect, it } from "vitest";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import {
   charTimes,
@@ -12,10 +13,12 @@ import {
   voiceInStops,
   writeWords,
 } from "../skills/motion-render/scripts/words.ts";
-import { loadScript, writeTiming } from "../skills/motion-render/scripts/work.ts";
+import { loadScript, loadTiming, writeTiming } from "../skills/motion-render/scripts/work.ts";
 import { writeKit } from "../skills/motion-render/scripts/kit.ts";
 import { openFilm } from "../skills/motion-render/scripts/render.ts";
-import { pcmWav, spoken, workDir } from "./helpers.ts";
+import { decodeMono, SR } from "../skills/motion-render/scripts/signal.ts";
+import { sfxKey } from "../skills/motion-render/scripts/sfx.ts";
+import { pcmWav, spoken, wav, workDir } from "./helpers.ts";
 
 const near = (t: number, want: number): void => expect(Math.abs(t - want)).toBeLessThan(0.05);
 
@@ -228,3 +231,116 @@ describe("ranOnLines", () => {
     expect(lines[0]).toMatch(/the voice of "ran" ran on through 1 of 2 pauses/);
   });
 });
+
+describe("a sound effect snapped to a hit, once the film has no beat", () => {
+  const CLI = join(import.meta.dirname, "..", "skills", "motion-render", "scripts", "cli.ts");
+  const pop = { at: { word: "動く", offset: 0.1, snap: "hit" }, prompt: "pop", duration: 0.5 };
+  const intro = { ...SCRIPT.scenes[0]!, sfx: [pop] };
+  const rich = { ...SCRIPT, scenes: [intro, SCRIPT.scenes[1]] };
+  // Laid out again without "bpm", the drop first: the intro's pop, 1.483 s into it, is 0.083 s from
+  // a beat of the old score.
+  const plain = { bgm: "x", scenes: [SCRIPT.scenes[1], intro] };
+  const WORD = 1.483;
+
+  const hitsFile = (w: string): string => join(w, "audio", "hits.json");
+  // What a scored 120 BPM film leaves: a kick or a snare on every beat of its 6 s.
+  const oldHits = (w: string): void =>
+    writeFileSync(
+      hitsFile(w),
+      JSON.stringify({
+        bpm: 120,
+        bar: 2,
+        hits: Array.from({ length: 12 }, (_, i) => ({
+          t: i * 0.5,
+          slot: i * 4,
+          k: i % 2 ? "snare" : "kick",
+          v: 0.9,
+        })),
+      })
+    );
+  const of = (script: object): string => {
+    const w = work();
+    writeFileSync(join(w, "script.json"), JSON.stringify(script));
+    writeTiming(w, loadScript(w));
+    return w;
+  };
+  const popAt = (w: string): number =>
+    resolveSfxTimes(w, loadScript(w), loadTiming(w)).scenes.find((s) => s.id === "intro")!.sfx[0]!
+      .at;
+
+  it("moves the pop of a beat-synced film to its hit, and not of a film without one", () => {
+    const r = of(rich);
+    expect(popAt(r)).toBeCloseTo(WORD, 3); // before the first score
+    oldHits(r);
+    expect(popAt(r)).toBeCloseTo(1.5, 3);
+
+    const p = of(plain);
+    expect(popAt(p)).toBeCloseTo(WORD, 3);
+    oldHits(p);
+    expect(popAt(p)).toBeCloseTo(WORD, 3);
+    writeFileSync(hitsFile(p), '{"bpm":120,"bar":2,"hits":[{"t":');
+    expect(popAt(p)).toBeCloseTo(WORD, 3);
+  });
+
+  // The pop as audio/sfx keeps it: a 6 kHz tone, leveled to play at full scale.
+  const madePop = (w: string): void => {
+    mkdirSync(join(w, "audio", "sfx"), { recursive: true });
+    const tone = Float32Array.from(
+      { length: 4800 },
+      (_, i) => Math.min(1, i / 120) * 0.5 * Math.sin((2 * Math.PI * 6000 * i) / 24000)
+    );
+    writeFileSync(join(w, "audio", "sfx", `${sfxKey("pop", 0.5)}.mp3`), pcmWav(tone));
+    writeFileSync(
+      join(w, "audio", "sfx", `${sfxKey("pop", 0.5)}.json`),
+      JSON.stringify({ prompt: "pop", duration: 0.5, mean: -100, max: -1 })
+    );
+  };
+  const cli = (...args: string[]) =>
+    spawnSync(process.execPath, [CLI, ...args], {
+      encoding: "utf8",
+      env: { ...process.env, MOTION_RENDER_PAGES: "1" },
+    });
+
+  it("lists the pop at its word in the sfx preview, with old or broken hits", () => {
+    const w = of(plain);
+    madePop(w);
+    for (const hits of [() => oldHits(w), () => writeFileSync(hitsFile(w), '{"hits":[')]) {
+      hits();
+      const r = cli("sfx", w);
+      expect(r.stderr).toBe("");
+      expect(r.stdout).toContain(`intro +${WORD}s\tpop`);
+    }
+  });
+
+  it("mixes the pop at its word in build, with old or broken hits", () => {
+    const w = of(plain);
+    madePop(w);
+    writeFileSync(join(w, "audio", "bgm.json"), JSON.stringify({ file: "bgm.wav" }));
+    writeFileSync(join(w, "audio", "bgm.wav"), wav(loadTiming(w).total));
+    writeFileSync(join(writeKit(w), "index.html"), PLAIN_PAGE);
+    const start = loadTiming(w).scenes.find((s) => s.id === "intro")!.start;
+    for (const hits of [() => oldHits(w), () => writeFileSync(hitsFile(w), '{"hits":[')]) {
+      hits();
+      const r = cli("build", w, join(w, "film.mp4"), "--fps", "10");
+      expect(r.status, r.stderr).toBe(0);
+      // where the tone starts in the mix: nothing else in it is at 6 kHz
+      const x = decodeMono(
+        join(w, "audio", "mix.m4a"),
+        "bandpass=f=6000:t=q:w=20,bandpass=f=6000:t=q:w=20"
+      );
+      const first = x.findIndex((v) => Math.abs(v) > 0.2) / SR;
+      expect(Math.abs(first - start - WORD)).toBeLessThan(0.03);
+    }
+  });
+});
+
+const PLAIN_PAGE = `<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<link rel="stylesheet" href="kit/fonts.css"><link rel="stylesheet" href="kit/base.css">
+<script src="kit/gsap.min.js"></script><script src="kit/timing.js"></script><script src="kit/player.js"></script>
+<style>body { background: #0b1622; color: #e9f0f7; } h1 { position:absolute; left:200px; top:200px; font-size:60px; }</style>
+</head><body><div id="root">
+  <section class="scene" id="drop"><h1>一打</h1></section>
+  <section class="scene" id="intro"><h1>はじめに</h1></section>
+</div>
+<script>film.build(function () {});</script></body></html>`;
