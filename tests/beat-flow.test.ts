@@ -18,6 +18,7 @@ import {
   scoreInput,
   timingTable,
 } from "../skills/motion-render/scripts/beatcli.ts";
+import { bgmTakes } from "../skills/motion-render/scripts/music.ts";
 import { drumTrack, tempDir, workDir } from "./helpers.ts";
 
 const BEAT_SCRIPT = {
@@ -460,9 +461,10 @@ describe("takes, scoring, mixing and measuring a beat-synced work", () => {
 
   it("measures takes from before Lyria 4 again without asking for new ones, on a plain run and with --again", async () => {
     const work = workDir(BEAT_SCRIPT, { intro: 1.3, rise: 2.2, drop: 1.0 });
-    writeTiming(work, loadScript(work));
+    const timing = writeTiming(work, loadScript(work));
     writeFileSync(join(work, "score.txt"), "Score for a film. [0:00 - 0:06] build. [0:06] drop.");
-    await runBeatBgm(work, loadScript(work), 120);
+    // only the takes: measuring them here too would add a third measuring run to the two below
+    await bgmTakes(work, loadScript(work), 120, timing);
     const bgmJson = join(work, "audio", "bgm.json");
     const { takes, prompt } = JSON.parse(readFileSync(bgmJson, "utf8"));
     // what an earlier version wrote: no direction, tempo or model
