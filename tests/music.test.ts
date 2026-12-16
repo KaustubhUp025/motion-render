@@ -168,7 +168,9 @@ describe("the plain film's piece", () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(lines[0]).toMatch(/\(lyria-3\.5\).*script\.json now asks for lyria-4/);
   });
+});
 
+describe("a piece that fails or comes back without usable audio", () => {
   it("does not ask again for a blocked request, nor for an answer without audio", async () => {
     const dir = workDir(SCRIPT);
     fetchMock.mockImplementation(async () => blocked());
@@ -189,12 +191,7 @@ describe("the plain film's piece", () => {
   it("saves the first audio part that holds sound, past an image and an empty audio part", async () => {
     const dir = workDir(SCRIPT);
     fetchMock.mockImplementation(async () =>
-      answer([
-        { text: "[0:00 - 0:08] Intro" },
-        audio("png", "image/png"),
-        audio(""),
-        audio("mp3"),
-      ])
+      answer([{ text: "[0:00 - 0:08] Intro" }, audio("png", "image/png"), audio(""), audio("mp3")])
     );
     const { made } = await bgm(dir, loadScript(dir), 30);
     expect(made).toBe(join(dir, "audio", "bgm.mp3"));
@@ -326,7 +323,7 @@ describe("the takes of a beat-synced film", () => {
     expect(fetchMock).toHaveBeenCalledTimes(4);
     expect(first.made).toEqual(["audio/bgm/take1.mp3", "audio/bgm/take3.mp3"]);
     expect(first.lines.join("\n")).toMatch(
-      /2 of 4 takes failed \(take 2: .*blocked.*; take 4: .*no answer in 300s.*\)\. Takes 1, 3 are kept\. "motion-render bgm .*" makes only the missing ones \(\$0\.20 with lyria-4\); a take that timed out may already have been billed\./
+      /2 of 4 takes failed \(take 2: .*blocked.*; take 4: .*no answer in 300s.*\)\. Takes 1, 3 are kept\. "motion-render bgm .*" makes only the missing ones \(\$0\.20 with lyria-4\); a take that was not blocked may already have been billed\./
     );
     expect(meta(dir)).toMatchObject({
       takes: first.made,
@@ -387,7 +384,9 @@ describe("the takes of a beat-synced film", () => {
     await bgmTakes(dir, loadScript(dir), 120, TIMING);
     expect(fetchMock).not.toHaveBeenCalled();
   });
+});
 
+describe("which takes are made again", () => {
   it("makes four new takes when score.txt or bpm changed, or --new asks for them", async () => {
     const dir = beatWork();
     fetchMock.mockImplementation(async () => song("t"));

@@ -14,10 +14,11 @@ const API = "https://generativelanguage.googleapis.com/v1beta/models";
 export const TIMEOUT_MS = 90_000; // a TTS request once hung for 15 minutes without this
 const RETRIES = 3;
 
-// How a Gemini call is waited on. Speech is cheap and quick, so a request that runs past its time is
-// asked again. A piece of music is billed per request and takes minutes, so one is given 300 s (what
-// Google suggests for a full-length song), and a request that runs past it or that the safety filters
-// block is not asked again: the first may still be billed, the second would be blocked again.
+// How a Gemini call is waited on. Speech is cheap and quick, so a request that fails is asked again. A
+// piece of music is billed per request and takes minutes, so one is given 300 s (what Google suggests
+// for a full-length song) and is asked only once: a request that ran out of time, lost its connection,
+// failed or came back without audio may still have been taken and billed. Only a rate limit (refused
+// before any work) is asked again.
 export interface Call {
   ms: number;
   paid: boolean;
@@ -220,19 +221,19 @@ export function busyWait(body: unknown, retryAfter: string | null, fallback: num
   return Math.min(60_000, Number.isFinite(s) && s >= 0 ? s * 1000 : fallback);
 }
 
-// A failure that asking again would not cure, or that could bill twice: withRetries gives up at once.
-class Final extends Error {}
-
-// Runs `attempt` up to RETRIES times, logging each failure under `label`, and rethrows the last error.
-export async function withRetries<T>(label: string, attempt: () => Promise<T>): Promise<T> {
+// Runs `attempt` up to `tries` times, logging each failure under `label`, and rethrows the last error.
+export async function withRetries<T>(
+  label: string,
+  attempt: () => Promise<T>,
+  tries = RETRIES
+): Promise<T> {
   let last: unknown;
   let waited = 0,
     waits = 0;
-  for (let i = 1; i <= RETRIES;) {
+  for (let i = 1; i <= tries;) {
     try {
       return await attempt();
     } catch (e) {
-      if (e instanceof Final) throw e;
       last = e;
       if (e instanceof Busy && waits < BUSY_TRIES && waited + e.wait <= BUSY_TOTAL_MS) {
         console.error(`motion-render: ${label} is rate-limited, trying again in ${e.wait / 1000}s`);
@@ -241,15 +242,16 @@ export async function withRetries<T>(label: string, attempt: () => Promise<T>): 
         await new Promise((ok) => setTimeout(ok, e.wait));
         continue;
       }
-      console.error(`motion-render: ${label} attempt ${i}/${RETRIES} failed: ${errorMessage(e)}`);
+      console.error(`motion-render: ${label} attempt ${i}/${tries} failed: ${errorMessage(e)}`);
       i++;
     }
   }
   throw last;
 }
 
-// The first inline audio part of a generateContent response, and its text parts joined: Lyria answers
-// with its song plan as text before, between or after the audio.
+// The first inline part of a generateContent response that is audio and holds sound, and its text
+// parts joined: Lyria answers with its song plan as text before, between or after the audio. Any other
+// inline part (an image, an empty audio part) is passed over.
 function audioParts(json: unknown): { audio: Audio | null; text: string } {
   const candidates = field(json, "candidates");
   const first: unknown = Array.isArray(candidates) ? candidates[0] : undefined;
@@ -257,13 +259,15 @@ function audioParts(json: unknown): { audio: Audio | null; text: string } {
   let audio: Audio | null = null;
   const text: string[] = [];
   for (const p of Array.isArray(list) ? list : []) {
+    const t = field(p, "text");
+    if (typeof t === "string" && t.trim()) text.push(t.trim());
     const inline = field(p, "inlineData");
     const mimeType = field(inline, "mimeType");
     const data = field(inline, "data");
-    const t = field(p, "text");
-    if (!audio && typeof mimeType === "string" && typeof data === "string")
-      audio = { mimeType, data: Buffer.from(data, "base64") };
-    else if (typeof t === "string" && t.trim()) text.push(t.trim());
+    const sound = typeof mimeType === "string" && /^audio\//i.test(mimeType);
+    if (audio || !sound || typeof data !== "string") continue;
+    const bytes = Buffer.from(data, "base64");
+    if (bytes.length) audio = { mimeType, data: bytes };
   }
   return { audio, text: text.join("\n\n") };
 }
@@ -284,6 +288,9 @@ function blockReason(json: unknown): string | null {
 
 const timedOut = (e: unknown): boolean => field(e, "name") === "TimeoutError";
 
+// Why a paid request that failed is not asked again.
+const ONCE = "Not asked again: the request may already have been billed";
+
 async function post(model: string, key: string, body: object, call: Call): Promise<unknown> {
   try {
     const res = await fetch(`${API}/${model}:generateContent`, {
@@ -295,22 +302,21 @@ async function post(model: string, key: string, body: object, call: Call): Promi
     const json: unknown = await res.json();
     if (!res.ok) {
       const detail = field(field(json, "error"), "message");
-      const msg = `${model}: HTTP ${res.status} ${typeof detail === "string" ? detail : ""}`.trim();
+      const msg = `HTTP ${res.status} ${typeof detail === "string" ? detail : ""}`.trim();
       if (res.status === 429)
-        throw new Busy(msg, busyWait(json, res.headers.get("retry-after"), 5_000));
+        throw new Busy(`${model}: ${msg}`, busyWait(json, res.headers.get("retry-after"), 5_000));
       throw new Error(msg);
     }
     return json;
   } catch (e) {
-    if (call.paid && timedOut(e))
-      throw new Final(
-        `${model}: no answer in ${call.ms / 1000}s. Not asked again: the request may still have made and billed the piece`
-      );
-    throw e;
+    if (e instanceof Busy) throw e;
+    const why = call.paid && timedOut(e) ? `no answer in ${call.ms / 1000}s` : errorMessage(e);
+    throw new Error(`${model}: ${why}${call.paid ? `. ${ONCE}` : ""}`, { cause: e });
   }
 }
 
 // Calls Gemini generateContent and returns the first inline audio part, with the text parts beside it.
+// Speech is asked up to 3 times; music once, and again only after a rate limit's wait.
 export async function generateAudio(
   model: string,
   body: object,
@@ -318,17 +324,18 @@ export async function generateAudio(
 ): Promise<Audio & { text: string }> {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error("GEMINI_API_KEY is not set (needed for narration and BGM)");
-  return withRetries(model, async () => {
+  const attempt = async (): Promise<Audio & { text: string }> => {
     const json = await post(model, key, body, call);
     const { audio, text } = audioParts(json);
     if (audio) return { ...audio, text };
     const blocked = call.paid ? blockReason(json) : null;
     if (blocked)
-      throw new Final(
+      throw new Error(
         `${model}: the request was blocked (${blocked}). Blocked requests are not billed; asking the same again would be blocked again, so rewrite the direction`
       );
-    throw new Error(`${model}: no audio in the response`);
-  });
+    throw new Error(`${model}: no audio in the response${call.paid ? `. ${ONCE}` : ""}`);
+  };
+  return withRetries(model, attempt, call.paid ? 1 : RETRIES);
 }
 
 // Gemini TTS returns WAV, or raw 16-bit PCM ("audio/L16;rate=24000") on some models: always store WAV.

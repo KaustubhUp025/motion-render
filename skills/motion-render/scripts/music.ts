@@ -297,7 +297,7 @@ export async function bgmTakes(
     );
   if (failed.length)
     lines.push(
-      `bgm: ${failed.length} of ${TAKES} takes failed (${failed.join("; ")}). Takes ${numbers(takes.map(takeNumber))} are kept. "motion-render bgm ${work}" makes only the missing ones (${cost(model, failed.length)}); a take that timed out may already have been billed.`
+      `bgm: ${failed.length} of ${TAKES} takes failed (${failed.join("; ")}). Takes ${numbers(takes.map(takeNumber))} are kept. "motion-render bgm ${work}" makes only the missing ones (${cost(model, failed.length)}); a take that was not blocked may already have been billed.`
     );
   return { made: takes, lines };
 }
