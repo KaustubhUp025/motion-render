@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { generateAudio, MUSIC } from "./audio.ts";
+import { holdingBgm } from "./bgmlock.ts";
 import { inParallel } from "./inorder.ts";
 import { errorMessage, isRecord, readJson, type Json } from "./json.ts";
 import type { Script, Timing } from "./work.ts";
@@ -161,6 +162,22 @@ const strayError = (files: string[], make: string, fresh: string): Error =>
     `Not in audio/bgm.json: ${files.join(", ")}. An earlier run left these files, or stopped before recording them, so they are kept and not taken as music for this direction; nothing was generated. Move them away to make ${make}, or ${fresh}.`
   );
 
+// What a run left of the music it was saving when it stopped (saveMusic): <name>.<ext>.tmp beside the
+// place of each piece or take in `names` (in `dir`, relative to <work>). It was paid for, may be whole or
+// cut off, and no record lists it: it is not taken, moved or written over, so no music is made in its place.
+function cutShort(work: string, dir: string, names: string[]): string[] {
+  return names
+    .flatMap((n) => [`${dir}/${n}.mp3.tmp`, `${dir}/${n}.wav.tmp`])
+    .filter((f) => existsSync(join(work, f)));
+}
+
+const cutShortError = (files: string[], rerun: string): Error => {
+  const [it, is] = files.length === 1 ? ["it", "is"] : ["them", "are"];
+  return new Error(
+    `Left by a run that stopped while saving music: ${files.join(", ")}. ${files.length === 1 ? "It" : "They"} may be whole or cut off, and no record lists ${it}, so ${it} ${is} kept as ${it} ${is} and nothing was generated. Listen to ${it} and move ${it} out of audio/ (under another name, to keep ${it}), then ${rerun}.`
+  );
+};
+
 function readMeta(work: string): Json | null {
   const file = join(work, "audio", "bgm.json");
   if (!existsSync(file)) return null;
@@ -231,12 +248,21 @@ function keptPieceLines(
 
 // Writes audio/bgm.<ext> from script.json's "bgm", unless the piece there was made for the same
 // direction (or before bgm.json recorded one). `fresh` (--new) makes a new one anyway. A request
-// that fails saves nothing and leaves the kept piece as it was.
-export async function bgm(
+// that fails saves nothing and leaves the kept piece as it was. Another bgm run on the film stops it.
+export function bgm(
   work: string,
   script: Script,
   seconds: number,
   fresh = false
+): Promise<Made<string>> {
+  return holdingBgm(work, () => makePiece(work, script, seconds, fresh));
+}
+
+async function makePiece(
+  work: string,
+  script: Script,
+  seconds: number,
+  fresh: boolean
 ): Promise<Made<string>> {
   const dir = join(work, "audio");
   const kept = savedPiece(work);
@@ -245,6 +271,12 @@ export async function bgm(
     return { made: join(dir, kept.file), lines: keptPieceLines(work, kept, script, seconds) };
   if (kept && !fresh)
     console.error(`bgm: "bgm" in script.json changed since the last piece: making a new one`);
+  const left = cutShort(work, "audio", ["bgm"]);
+  if (left.length)
+    throw cutShortError(
+      left,
+      `"motion-render bgm ${work}${fresh ? " --new" : ""}" makes a new piece (${cost(model, 1)})`
+    );
   const listed = kept ? [`audio/${kept.file}`] : [];
   const stray = fresh ? [] : strays(work, "audio", /^bgm\.(mp3|wav)$/, listed);
   if (stray.length)
@@ -307,12 +339,23 @@ function keepOrMake(work: string, last: ReturnType<typeof savedTakes>, ask: Requ
   return { takes, todo: [], lines };
 }
 
-// The plan for this run. `fresh` (--new) keeps none. A take to be made whose file is there but not in
-// bgm.json, in either format, stops the run before anything is asked.
+// The plan for this run. `fresh` (--new) keeps none. A take to be made that a stopped run left as a
+// .tmp stops the run before anything is asked, and so does one whose file is there but not in bgm.json,
+// in either format, unless --new asks to replace it.
 function takePlan(work: string, ask: Required<Saved>, fresh: boolean): Plan {
-  if (fresh) return { takes: [], todo: ALL_TAKES, lines: [] };
-  const last = savedTakes(work);
+  const last = fresh ? null : savedTakes(work);
   const plan = keepOrMake(work, last, ask);
+  const left = cutShort(
+    work,
+    "audio/bgm",
+    plan.todo.map((n) => `take${n}`)
+  );
+  if (left.length)
+    throw cutShortError(
+      left,
+      `"motion-render bgm ${work}${fresh ? " --new" : ""}" makes takes ${numbers(plan.todo)} (${cost(ask.model, plan.todo.length)})`
+    );
+  if (fresh) return plan;
   const stray = strays(work, "audio/bgm", /^take\d+\.(mp3|wav)$/, last?.takes ?? []).filter((f) =>
     plan.todo.includes(takeNumber(f))
   );
@@ -325,16 +368,55 @@ function takePlan(work: string, ask: Required<Saved>, fresh: boolean): Plan {
   return plan;
 }
 
+// What to run after some takes failed. A failed take whose number still has a file that is not one of
+// these takes (an earlier run's, after --new, or one this run saved and could not record) stops the next
+// run, so that file is named with the way to move it before the takes are made again.
+function failedLines(
+  work: string,
+  takes: string[],
+  failed: string[],
+  ns: number[],
+  model: string
+): string[] {
+  const head = `bgm: ${failed.length} of ${TAKES} takes failed (${failed.join("; ")}). Takes ${numbers(takes.map(takeNumber))} are kept`;
+  const billed = "a take that was not blocked may already have been billed.";
+  const again = `"motion-render bgm ${work}"`;
+  const blocking = strays(work, "audio/bgm", /^take\d+\.(mp3|wav)$/, takes).filter((f) =>
+    ns.includes(takeNumber(f))
+  );
+  if (!blocking.length)
+    return [`${head}. ${again} makes only the missing ones (${cost(model, ns.length)}); ${billed}`];
+  return [
+    `${head}; ${billed}`,
+    ...blocking.map((f) => {
+      const n = takeNumber(f);
+      const old = join(work, `take${n}.old.${f.slice(f.lastIndexOf(".") + 1)}`);
+      return `bgm: take ${n}: ${f} is not one of these takes (an earlier run made it, or this run saved it and could not record it), so ${again} stops on it and makes nothing. To keep it, move it away: mv "${join(work, f)}" "${old}"`;
+    }),
+    `bgm: with ${blocking.length === 1 ? "it" : "them"} moved, then ${again} makes takes ${numbers(ns)} (${cost(model, ns.length)}).`,
+  ];
+}
+
 // Writes audio/bgm/take<n>.<ext> from <work>/score.txt, the music direction Claude writes after the
 // narration has fixed the times, and returns the takes, relative to <work> (takePlan says which are
 // kept). A take that fails is left out and named, and bgm.json is written after each take that comes
-// back, so a stop part way keeps them.
-export async function bgmTakes(
+// back, so a stop part way keeps them. Another bgm run on the film stops it.
+export function bgmTakes(
   work: string,
   script: Script,
   bpm: number,
   timing: Timing,
   fresh = false
+): Promise<Made<string[]>> {
+  return holdingBgm(work, () => makeTakes(work, script, bpm, timing, fresh));
+}
+
+async function makeTakes(
+  work: string,
+  script: Script,
+  bpm: number,
+  timing: Timing,
+  fresh: boolean
 ): Promise<Made<string[]>> {
   const score = join(work, "score.txt");
   if (!existsSync(score))
@@ -346,6 +428,7 @@ export async function bgmTakes(
   const prompt = takesPrompt(direction, bpm, timing, model);
   const { takes, todo, lines } = takePlan(work, { direction, bpm, model, prompt }, fresh);
   const failed: string[] = [];
+  const failedNs: number[] = [];
   if (todo.length) {
     console.error(`bgm: asking ${model} for takes ${numbers(todo)} (${cost(model, todo.length)})`);
     mkdirSync(join(work, "audio", "bgm"), { recursive: true });
@@ -365,17 +448,16 @@ export async function bgmTakes(
     } catch (e) {
       const why = saved ? `saved as ${saved} but not recorded in audio/bgm.json: ` : "";
       failed.push(`take ${n}: ${why}${errorMessage(e)}`);
+      failedNs.push(n);
       console.error(`motion-render: take ${n} failed: ${errorMessage(e)}`);
     }
   });
   failed.sort(); // "take <n>: ...", in the order of the takes
+  failedNs.sort((a, b) => a - b);
   if (!takes.length)
     throw new Error(
       `Lyria returned no take (${failed.join("; ")}). To try again: motion-render bgm ${work}${fresh ? " --new" : ""} (${cost(model, TAKES)})`
     );
-  if (failed.length)
-    lines.push(
-      `bgm: ${failed.length} of ${TAKES} takes failed (${failed.join("; ")}). Takes ${numbers(takes.map(takeNumber))} are kept. "motion-render bgm ${work}" makes only the missing ones (${cost(model, failed.length)}); a take that was not blocked may already have been billed.`
-    );
+  if (failed.length) lines.push(...failedLines(work, takes, failed, failedNs, model));
   return { made: takes, lines };
 }

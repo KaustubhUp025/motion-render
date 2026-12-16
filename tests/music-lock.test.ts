@@ -3,7 +3,7 @@
 // a second run, plain or beat-synced, by the same path or another one to the same folder, stops before
 // it asks. Runs on other films go on side by side.
 import { describe, expect, it } from "vitest";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
@@ -199,6 +199,24 @@ describe("the film's bgm hold within one process", () => {
     );
     expect(gemini.fetch).not.toHaveBeenCalled();
     expect(read(dir, "audio", "bgm.lock")).toBe(text);
+  });
+
+  it.each([
+    ["a process that has ended", spawnSync(process.execPath, ["-e", ""]).pid, hostname()],
+    ["another computer", process.ppid, "elsewhere"],
+  ])("stops before asking when %s holds it, and leaves it", async (_, pid, host) => {
+    const dir = workDir(SCRIPT);
+    const hold = JSON.stringify({ pid, host, started: "2020-01-01T00:00:00.000Z" });
+    writeFileSync(join(dir, "audio", "bgm.lock"), hold);
+    gemini.fetch.mockImplementation(async () => song("new"));
+
+    await expect(bgm(dir, loadScript(dir), 30)).rejects.toThrow(
+      host === "elsewhere"
+        ? /pid \d+ on elsewhere, .*Nothing was sent/s
+        : /is not running.*Nothing was sent/s
+    );
+    expect(gemini.fetch).not.toHaveBeenCalled();
+    expect(read(dir, "audio", "bgm.lock")).toBe(hold);
   });
 
   it("stops before asking while a live process holds it, however long ago it started", async () => {

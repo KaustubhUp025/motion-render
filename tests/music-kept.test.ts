@@ -196,7 +196,7 @@ describe("take files bgm.json does not list, beside a bgm.json that can be read"
     const said = lines.join("\n");
     expect(said).not.toMatch(/makes only the missing ones/);
     expect(said).toMatch(
-      /take 2: audio\/bgm\/take2\.mp3 is not one of these takes .*"motion-render bgm .*" stops on it and makes nothing.*mv .*audio\/bgm\/take2\.mp3 .*take2\.old\.mp3.*then "motion-render bgm .*" makes takes 2 \(\$0\.10 with lyria-4\)/s
+      /take 2: audio\/bgm\/take2\.mp3 is not one of these takes .*"motion-render bgm .*" stops on it and makes nothing.*mv ".*audio\/bgm\/take2\.mp3" ".*\/take2\.old\.mp3".*then "motion-render bgm .*" makes takes 2 \(\$0\.10 with lyria-4\)/s
     );
     gemini.fetch.mockClear();
 
