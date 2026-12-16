@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -120,24 +121,45 @@ interface Saved {
   prompt?: string;
 }
 
+const metaFile = (work: string): string => join(work, "audio", "bgm.json");
+
 // Writes audio/bgm.json through a file beside it, so a stop or a full disk part way leaves the last one
 // whole: a bgm.json that cannot be read would leave the music it listed without a record.
 function writeMeta(work: string, meta: object): void {
-  const file = join(work, "audio", "bgm.json");
+  const file = metaFile(work);
   writeFileSync(`${file}.tmp`, JSON.stringify(meta, null, 2));
   renameSync(`${file}.tmp`, file);
 }
 
-// Music files in `dir` that no readable bgm.json lists, so nothing says what they were made for. They
-// are kept rather than paid for again: only --new replaces them.
-function unlisted(dir: string, name: RegExp): string[] {
-  return existsSync(dir)
-    ? readdirSync(dir)
-        .filter((f) => name.test(f))
-        .sort()
-    : [];
+// Saves music that bgm.json is about to list at `file` (relative to <work>), written beside it first so a
+// full disk leaves what was there. `replacing` drops the bgm.json that describes other music before the
+// file changes: a stop before the new bgm.json is written then leaves music that no record lists, which
+// the next run keeps and asks about, rather than music recorded as another piece.
+function saveMusic(work: string, file: string, data: Buffer, replacing: boolean): void {
+  const path = join(work, file);
+  writeFileSync(`${path}.tmp`, data);
+  if (replacing) rmSync(metaFile(work), { force: true });
+  renameSync(`${path}.tmp`, path);
 }
-const UNLISTED = "audio/bgm.json is missing or does not list it, so nothing was generated";
+
+// Music files in `dir` (relative to <work>) that `name` picks and `listed` (what bgm.json lists) leaves
+// out: an earlier run left them, or a run stopped before recording them.
+function strays(work: string, dir: string, name: RegExp, listed: string[]): string[] {
+  const abs = join(work, dir);
+  if (!existsSync(abs)) return [];
+  return readdirSync(abs)
+    .filter((f) => name.test(f))
+    .map((f) => `${dir}/${f}`)
+    .filter((f) => !listed.includes(f))
+    .sort();
+}
+
+// Nothing says what such files were made for, so they are neither paid for again by making music over
+// them nor taken as music for this direction: the run stops, and only --new replaces them.
+const strayError = (files: string[], make: string, fresh: string): Error =>
+  new Error(
+    `Not in audio/bgm.json: ${files.join(", ")}. An earlier run left these files, or stopped before recording them, so they are kept and not taken as music for this direction; nothing was generated. Move them away to make ${make}, or ${fresh}.`
+  );
 
 function readMeta(work: string): Json | null {
   const file = join(work, "audio", "bgm.json");
@@ -223,10 +245,13 @@ export async function bgm(
     return { made: join(dir, kept.file), lines: keptPieceLines(work, kept, script, seconds) };
   if (kept && !fresh)
     console.error(`bgm: "bgm" in script.json changed since the last piece: making a new one`);
-  const loose = kept || fresh ? [] : unlisted(dir, /^bgm\.(mp3|wav)$/);
-  if (loose.length)
-    throw new Error(
-      `audio/${loose[0]} is kept: ${UNLISTED}. "motion-render bgm ${work} --new" replaces it with a new piece (${cost(model, 1)}).`
+  const listed = kept ? [`audio/${kept.file}`] : [];
+  const stray = fresh ? [] : strays(work, "audio", /^bgm\.(mp3|wav)$/, listed);
+  if (stray.length)
+    throw strayError(
+      stray,
+      "a new piece",
+      `"motion-render bgm ${work} --new" replaces them with a new piece (${cost(model, 1)})`
     );
   mkdirSync(dir, { recursive: true });
   const prompt = piecePrompt(script.bgm, seconds, model);
@@ -240,7 +265,7 @@ export async function bgm(
     );
   }
   const file = `bgm.${extOf(audio.mimeType)}`;
-  writeFileSync(join(dir, file), audio.data);
+  saveMusic(work, join("audio", file), audio.data, true);
   if (audio.text) writeFileSync(join(dir, "bgm.plan.txt"), `${audio.text}\n`);
   const meta = {
     file,
@@ -253,23 +278,13 @@ export async function bgm(
   return { made: join(dir, file), lines: [] };
 }
 
+type Plan = { takes: string[]; todo: number[]; lines: string[] };
+
 // Which takes to keep and which to make. Takes made for the same direction and tempo are kept (all of
 // them when bgm.json is from before Lyria 4), and only the missing ones are made, with the model and
-// the prompt (the film's times) the kept ones were asked for. `fresh` (--new) keeps none. Takes that
-// no readable bgm.json lists are kept too, and stop the run.
-function takePlan(
-  work: string,
-  ask: Required<Saved>,
-  fresh: boolean
-): { takes: string[]; todo: number[]; lines: string[] } {
+// the prompt (the film's times) the kept ones were asked for.
+function keepOrMake(work: string, last: ReturnType<typeof savedTakes>, ask: Required<Saved>): Plan {
   const { direction, bpm, model, prompt } = ask;
-  if (fresh) return { takes: [], todo: ALL_TAKES, lines: [] };
-  const last = savedTakes(work);
-  const loose = last ? [] : unlisted(join(work, "audio", "bgm"), /^take\d+\.(mp3|wav)$/);
-  if (loose.length)
-    throw new Error(
-      `takes ${numbers(loose.map(takeNumber))} are kept: ${UNLISTED}. "motion-render bgm ${work} --new" makes ${TAKES} new takes (${cost(model, TAKES)}).`
-    );
   if (!last || !last.takes.length) return { takes: [], todo: ALL_TAKES, lines: [] };
   if (last.direction !== undefined && (last.direction !== direction || last.bpm !== bpm)) {
     console.error(`bgm: score.txt or "bpm" changed since the last takes: making ${TAKES} new ones`);
@@ -290,6 +305,24 @@ function takePlan(
     `bgm: kept takes ${numbers(takes.map(takeNumber))} from the last run; nothing was generated. "motion-render bgm ${work} --new" makes ${TAKES} new takes (${cost(model, TAKES)}).`
   );
   return { takes, todo: [], lines };
+}
+
+// The plan for this run. `fresh` (--new) keeps none. A take to be made whose file is there but not in
+// bgm.json, in either format, stops the run before anything is asked.
+function takePlan(work: string, ask: Required<Saved>, fresh: boolean): Plan {
+  if (fresh) return { takes: [], todo: ALL_TAKES, lines: [] };
+  const last = savedTakes(work);
+  const plan = keepOrMake(work, last, ask);
+  const stray = strays(work, "audio/bgm", /^take\d+\.(mp3|wav)$/, last?.takes ?? []).filter((f) =>
+    plan.todo.includes(takeNumber(f))
+  );
+  if (stray.length)
+    throw strayError(
+      stray,
+      `takes ${numbers(plan.todo)}`,
+      `"motion-render bgm ${work} --new" makes ${TAKES} new takes (${cost(ask.model, TAKES)})`
+    );
+  return plan;
 }
 
 // Writes audio/bgm/take<n>.<ext> from <work>/score.txt, the music direction Claude writes after the
@@ -318,18 +351,20 @@ export async function bgmTakes(
     mkdirSync(join(work, "audio", "bgm"), { recursive: true });
   }
   await inParallel(todo, TAKES, async (n) => {
+    let saved = "";
     try {
       const audio = await generateAudio(model, musicBody(model, prompt), MUSIC);
       const file = join("audio", "bgm", `take${n}.${extOf(audio.mimeType)}`);
-      writeFileSync(join(work, file), audio.data);
+      saveMusic(work, file, audio.data, !takes.length);
+      saved = file;
       if (audio.text)
         writeFileSync(join(work, "audio", "bgm", `take${n}.plan.txt`), `${audio.text}\n`);
-      takes.push(file);
-      takes.sort();
-      const meta = { takes, prompt, direction, bpm, model };
-      writeMeta(work, meta);
+      const listed = [...takes, file].sort();
+      writeMeta(work, { takes: listed, prompt, direction, bpm, model });
+      takes.splice(0, takes.length, ...listed);
     } catch (e) {
-      failed.push(`take ${n}: ${errorMessage(e)}`);
+      const why = saved ? `saved as ${saved} but not recorded in audio/bgm.json: ` : "";
+      failed.push(`take ${n}: ${why}${errorMessage(e)}`);
       console.error(`motion-render: take ${n} failed: ${errorMessage(e)}`);
     }
   });
