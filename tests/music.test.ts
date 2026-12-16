@@ -277,6 +277,69 @@ describe("what a request that comes back without audio costs", () => {
     expect(said).toMatch(/a take not stopped by the safety filters may already have been billed/);
     expect(gemini.fetch).toHaveBeenCalledTimes(4);
   });
+
+  // Google names a safety block free on Lyria 4 only; for Lyria 3.5 it gives the price alone.
+  const SAFETY_BODIES: [string, object][] = [
+    ["a blocked prompt", { promptFeedback: { blockReason: "SAFETY" } }],
+    ["a blocked answer", { candidates: [{ finishReason: "SAFETY" }] }],
+  ];
+  const UNKNOWN =
+    /Google names a blocked request free only on lyria-4, so whether this one was billed is not known/;
+  it.each(
+    ["lyria-3.5", "lyria-4-preview"].flatMap((m) => SAFETY_BODIES.map(([w, b]) => [m, w, b]))
+  )("on %s, says a safety block from %s may have been billed", async (model, _, body) => {
+    const dir = workDir({ ...SCRIPT, bgmModel: model });
+    gemini.fetch.mockImplementation(noAudio(body as object));
+    const message = await bgm(dir, loadScript(dir), 30).catch((e: Error) => e.message);
+    expect(message).toContain("(SAFETY)");
+    expect(message).toMatch(UNKNOWN);
+    expect(message).not.toMatch(/not billed/);
+    expect(message).toMatch(/rewrite the direction/);
+    expect(gemini.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["lyria-4", /Blocked requests are not billed/, /a take not stopped by the safety filters may/],
+    [
+      "lyria-3.5",
+      UNKNOWN,
+      /on lyria-3\.5 any failed take, one the safety filters blocked too, may/,
+    ],
+  ])("on %s, says what a take blocked for safety costs", async (model, reason, summary) => {
+    for (const [, body] of SAFETY_BODIES) {
+      const dir = beatWork({ ...BEAT, bgmModel: model });
+      gemini.fetch.mockReset();
+      let n = 0;
+      gemini.fetch.mockImplementation(async () =>
+        ++n === 2 ? noAudio(body)() : song(`take-${n}`)
+      );
+      const said = (await bgmTakes(dir, loadScript(dir), 120, TIMING)).lines.join("\n");
+      expect(said).toMatch(/take 2: .*\(SAFETY\)/);
+      expect(said).toMatch(reason);
+      expect(said).toMatch(summary);
+      if (model !== "lyria-4") expect(said).not.toMatch(/not billed/);
+      expect(gemini.fetch).toHaveBeenCalledTimes(4);
+    }
+  });
+
+  it.each([
+    ["lyria-4", /Blocked requests are not billed/, "$0.40"],
+    ["lyria-3.5", UNKNOWN, "$0.32"],
+  ])("on %s, says what four takes blocked for safety cost", async (model, reason, price) => {
+    for (const [, body] of SAFETY_BODIES) {
+      const dir = beatWork({ ...BEAT, bgmModel: model });
+      gemini.fetch.mockReset();
+      gemini.fetch.mockImplementation(noAudio(body));
+      const message = await bgmTakes(dir, loadScript(dir), 120, TIMING).catch(
+        (e: Error) => e.message
+      );
+      expect(message).toMatch(/Lyria returned no take \(take 1: .*\(SAFETY\)/);
+      expect(message).toMatch(reason);
+      expect(message).toContain(`(${price} with ${model})`);
+      if (model !== "lyria-4") expect(message).not.toMatch(/not billed/);
+      expect(gemini.fetch).toHaveBeenCalledTimes(4);
+    }
+  });
 });
 
 describe("the takes of a beat-synced film", () => {
