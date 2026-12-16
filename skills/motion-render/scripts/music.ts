@@ -1,6 +1,13 @@
 // BGM（Lyria）を作る。通常版は 1 曲、音ハメの動画は候補 4 本。曲は 1 回ごとに課金されるので、同じ依頼で
 // 作った曲は作り直さず、失敗した候補だけを次の実行で作る。作り直すのは指示文が変わったときと --new のときだけ。
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { generateAudio, MUSIC } from "./audio.ts";
 import { inParallel } from "./inorder.ts";
@@ -104,12 +111,33 @@ const musicBody = (model: string, prompt: string): object => ({
 const extOf = (mimeType: string): string => (/wav/.test(mimeType) ? "wav" : "mp3");
 
 // What audio/bgm.json says about the music it lists. `direction` is what Claude wrote (script.json's
-// "bgm", or score.txt). A bgm.json from before Lyria 4 has none of these: its music is always kept.
+// "bgm", or score.txt), and `prompt` what was sent for it. A bgm.json from before Lyria 4 has none of
+// these: its music is always kept.
 interface Saved {
   direction?: string;
   bpm?: number;
   model?: string;
+  prompt?: string;
 }
+
+// Writes audio/bgm.json through a file beside it, so a stop or a full disk part way leaves the last one
+// whole: a bgm.json that cannot be read would leave the music it listed without a record.
+function writeMeta(work: string, meta: object): void {
+  const file = join(work, "audio", "bgm.json");
+  writeFileSync(`${file}.tmp`, JSON.stringify(meta, null, 2));
+  renameSync(`${file}.tmp`, file);
+}
+
+// Music files in `dir` that no readable bgm.json lists, so nothing says what they were made for. They
+// are kept rather than paid for again: only --new replaces them.
+function unlisted(dir: string, name: RegExp): string[] {
+  return existsSync(dir)
+    ? readdirSync(dir)
+        .filter((f) => name.test(f))
+        .sort()
+    : [];
+}
+const UNLISTED = "audio/bgm.json is missing or does not list it, so nothing was generated";
 
 function readMeta(work: string): Json | null {
   const file = join(work, "audio", "bgm.json");
@@ -123,11 +151,12 @@ function readMeta(work: string): Json | null {
 }
 
 function saved(m: Json): Saved {
-  const { direction, bpm, model } = m;
+  const { direction, bpm, model, prompt } = m;
   return {
     ...(typeof direction === "string" ? { direction } : {}),
     ...(typeof bpm === "number" ? { bpm } : {}),
     ...(typeof model === "string" ? { model } : {}),
+    ...(typeof prompt === "string" ? { prompt } : {}),
   };
 }
 
@@ -194,6 +223,11 @@ export async function bgm(
     return { made: join(dir, kept.file), lines: keptPieceLines(work, kept, script, seconds) };
   if (kept && !fresh)
     console.error(`bgm: "bgm" in script.json changed since the last piece: making a new one`);
+  const loose = kept || fresh ? [] : unlisted(dir, /^bgm\.(mp3|wav)$/);
+  if (loose.length)
+    throw new Error(
+      `audio/${loose[0]} is kept: ${UNLISTED}. "motion-render bgm ${work} --new" replaces it with a new piece (${cost(model, 1)}).`
+    );
   mkdirSync(dir, { recursive: true });
   const prompt = piecePrompt(script.bgm, seconds, model);
   console.error(`bgm: asking ${model} for one piece (${cost(model, 1)})`);
@@ -215,33 +249,42 @@ export async function bgm(
     model,
     seconds: Math.round(seconds * 10) / 10,
   };
-  writeFileSync(join(dir, "bgm.json"), JSON.stringify(meta, null, 2));
+  writeMeta(work, meta);
   return { made: join(dir, file), lines: [] };
 }
 
 // Which takes to keep and which to make. Takes made for the same direction and tempo are kept (all of
-// them when bgm.json is from before Lyria 4), and only the missing ones are made, with the model the
-// kept ones were made with. `fresh` (--new) keeps none.
+// them when bgm.json is from before Lyria 4), and only the missing ones are made, with the model and
+// the prompt (the film's times) the kept ones were asked for. `fresh` (--new) keeps none. Takes that
+// no readable bgm.json lists are kept too, and stop the run.
 function takePlan(
   work: string,
-  direction: string,
-  bpm: number,
-  model: string,
+  ask: Required<Saved>,
   fresh: boolean
 ): { takes: string[]; todo: number[]; lines: string[] } {
+  const { direction, bpm, model, prompt } = ask;
+  if (fresh) return { takes: [], todo: ALL_TAKES, lines: [] };
   const last = savedTakes(work);
-  if (!last || fresh || !last.takes.length) return { takes: [], todo: ALL_TAKES, lines: [] };
+  const loose = last ? [] : unlisted(join(work, "audio", "bgm"), /^take\d+\.(mp3|wav)$/);
+  if (loose.length)
+    throw new Error(
+      `takes ${numbers(loose.map(takeNumber))} are kept: ${UNLISTED}. "motion-render bgm ${work} --new" makes ${TAKES} new takes (${cost(model, TAKES)}).`
+    );
+  if (!last || !last.takes.length) return { takes: [], todo: ALL_TAKES, lines: [] };
   if (last.direction !== undefined && (last.direction !== direction || last.bpm !== bpm)) {
     console.error(`bgm: score.txt or "bpm" changed since the last takes: making ${TAKES} new ones`);
     return { takes: [], todo: ALL_TAKES, lines: [] };
   }
   const takes = [...last.takes];
   const missing = ALL_TAKES.filter((n) => !takes.some((f) => takeNumber(f) === n));
-  if (missing.length && last.model === model) return { takes, todo: missing, lines: [] };
+  const sameModel = last.model === model;
+  if (missing.length && sameModel && last.prompt === prompt)
+    return { takes, todo: missing, lines: [] };
+  const why = sameModel
+    ? "the film's times changed since the kept takes were asked for"
+    : `the kept takes were made with ${last.model ?? "an earlier version"} while script.json asks for ${model}`;
   const lines = missing.length
-    ? [
-        `bgm: takes ${numbers(missing)} are missing, and the kept takes were made with ${last.model ?? "an earlier version"} while script.json asks for ${model}: not filled in.`,
-      ]
+    ? [`bgm: takes ${numbers(missing)} are missing, and ${why}: not filled in.`]
     : [];
   lines.push(
     `bgm: kept takes ${numbers(takes.map(takeNumber))} from the last run; nothing was generated. "motion-render bgm ${work} --new" makes ${TAKES} new takes (${cost(model, TAKES)}).`
@@ -267,8 +310,8 @@ export async function bgmTakes(
     );
   const direction = readFileSync(score, "utf8").trim();
   const model = script.bgmModel;
-  const { takes, todo, lines } = takePlan(work, direction, bpm, model, fresh);
   const prompt = takesPrompt(direction, bpm, timing, model);
+  const { takes, todo, lines } = takePlan(work, { direction, bpm, model, prompt }, fresh);
   const failed: string[] = [];
   if (todo.length) {
     console.error(`bgm: asking ${model} for takes ${numbers(todo)} (${cost(model, todo.length)})`);
@@ -284,7 +327,7 @@ export async function bgmTakes(
       takes.push(file);
       takes.sort();
       const meta = { takes, prompt, direction, bpm, model };
-      writeFileSync(join(work, "audio", "bgm.json"), JSON.stringify(meta, null, 2));
+      writeMeta(work, meta);
     } catch (e) {
       failed.push(`take ${n}: ${errorMessage(e)}`);
       console.error(`motion-render: take ${n} failed: ${errorMessage(e)}`);
