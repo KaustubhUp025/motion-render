@@ -1,12 +1,12 @@
 // The commands of a beat-synced film: the timing table Claude writes the music direction from, the
 // takes shown bar by bar, scoring the film with the chosen bars, and measuring the MP4.
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { tempDir } from "./temp.ts";
 import { join, resolve } from "node:path";
 import { bgmTakes } from "./audio.ts";
 import { clock, loadScript, loadTiming, type Script, type Timing } from "./work.ts";
 import {
-  choiceHash,
+  copyChoice,
   filmTable,
   measureTake,
   renderScore,
@@ -88,7 +88,7 @@ function rankDrafts(
   return drafts
     .map((d) => {
       const tried = { ...script, score: { take: d.take, bars: d.bars } };
-      const s = renderScore(work, tried, timing, savedTake(work, d.take), tmp);
+      const s = renderScore(work, tried, timing, savedTake(work, d.take), { out: tmp });
       return { ...d, checks: s.notes.length, moments: s.moments.length };
     })
     .sort((a, b) => a.checks - b.checks || a.moments - b.moments || a.joins - b.joins);
@@ -182,12 +182,12 @@ export async function runBeatBgm(
   );
 }
 
-// A music file in audio/choices, measured as "bgm" measures a take (its bars moved to where Beat
-// This! hears the downbeats), with the hash of its contents from before. Its bar table comes
-// first, so "bars" can be written from it.
-async function measureChoice(work: string, file: string, bpm: number): Promise<Take> {
-  const sha256 = choiceHash(work, file);
-  const { takes, notes } = await checkDownbeats(work, [measureTake(work, file, 0, bpm)], bpm);
+// A music file in audio/choices, copied into `dir` and measured there as "bgm" measures a take (its
+// bars moved to where Beat This! hears the downbeats), with the hash of the copy. Its bar table
+// comes first, so "bars" can be written from it.
+async function measureChoice(work: string, file: string, bpm: number, dir: string): Promise<Take> {
+  const sha256 = copyChoice(work, file, dir);
+  const { takes, notes } = await checkDownbeats(dir, [measureTake(dir, file, 0, bpm)], bpm);
   const take = { ...takes[0]!, sha256 };
   console.log(`${[takeTable(take, bpm), ...notes.values()].join("\n")}\n`);
   return take;
@@ -201,25 +201,30 @@ export async function runScore(work: string): Promise<void> {
       'score is for beat-synced films: set "bpm" in script.json and run narrate again'
     );
   const { bpm, cut } = scoreCut(script);
-  const take = "take" in cut ? savedTake(work, cut.take) : await measureChoice(work, cut.file, bpm);
-  const s = renderScore(work, script, timing, take);
-  if (existsSync(join(work, "film", "kit"))) writeKitTiming(work);
-  console.log(filmTable(timing, s, script.bpm));
-  for (const m of s.moments) console.log(`moment: ${m}`);
-  for (const n of s.notes) console.log(`check: ${n}`);
-  for (const line of (await checkDownbeats(work, [take])).notes.values()) console.log(line);
-  const n = (k: Hit["k"]): number => s.hits.filter((h) => h.k === k).length;
-  console.log(
-    `score: ${s.wav} (${n("kick")} kicks, ${n("snare")} snares, ${n("hat")} hats) -> audio/hits.json`
-  );
+  // A file is read from a copy of this run, from its measuring to its last downbeat check.
+  const music = "take" in cut ? work : tempDir("mr-choice-");
+  try {
+    const take =
+      "take" in cut ? savedTake(work, cut.take) : await measureChoice(work, cut.file, bpm, music);
+    const s = renderScore(work, script, timing, take, { music });
+    if (existsSync(join(work, "film", "kit"))) writeKitTiming(work);
+    console.log(filmTable(timing, s, script.bpm));
+    for (const m of s.moments) console.log(`moment: ${m}`);
+    for (const n of s.notes) console.log(`check: ${n}`);
+    for (const line of (await checkDownbeats(music, [take])).notes.values()) console.log(line);
+    const n = (k: Hit["k"]): number => s.hits.filter((h) => h.k === k).length;
+    console.log(
+      `score: ${s.wav} (${n("kick")} kicks, ${n("snare")} snares, ${n("hat")} hats) -> audio/hits.json`
+    );
+  } finally {
+    if (music !== work) rmSync(music, { recursive: true, force: true });
+  }
 }
 
-// The rendered score for the mix, at the level script.scoreLevel asks for against the narration.
-export function scoreInput(
-  work: string,
-  script: Script,
-  narration: number
-): { file: string; gain: number } {
+// The level of the rendered score's loud bars, as audio/score.json records it, while the score is of
+// what script.json's "score" names now (the take, or the music file's contents and the tempo, and the
+// bars). The mix, the hits the film moves to and sync use a score only after this check.
+function scoredLoud(work: string, script: Script): number {
   const meta = join(work, "audio", "score.json");
   if (!existsSync(meta)) throw new Error(`no score yet: run "motion-render score ${work}"`);
   const raw = readJson(meta);
@@ -232,9 +237,25 @@ export function scoreInput(
     throw new Error(
       `script.json's "score" changed since the score was made: run "motion-render score ${work}"`
     );
+  return raw.loud;
+}
+
+// Before the film is drawn from audio/hits.json: there are none before the first "score", and after
+// it they are used only while scoredLoud passes.
+export function checkHits(work: string, script: Script): void {
+  if (script.bpm && existsSync(join(work, "audio", "hits.json"))) scoredLoud(work, script);
+}
+
+// The rendered score for the mix, at the level script.scoreLevel asks for against the narration.
+export function scoreInput(
+  work: string,
+  script: Script,
+  narration: number
+): { file: string; gain: number } {
+  const loud = scoredLoud(work, script);
   return {
     file: join(work, "audio", "score.wav"),
-    gain: 10 ** ((narration + script.scoreLevel - raw.loud) / 20),
+    gain: 10 ** ((narration + script.scoreLevel - loud) / 20),
   };
 }
 
@@ -248,9 +269,10 @@ function isHit(v: unknown): v is Hit {
   );
 }
 
-function loadHits(work: string): Hit[] {
+function loadHits(work: string, script: Script): Hit[] {
   const file = join(work, "audio", "hits.json");
   if (!existsSync(file)) throw new Error(`no score yet: run "motion-render score ${work}"`);
+  checkHits(work, script);
   const raw = readJson(file);
   const hits = isRecord(raw) ? raw.hits : undefined;
   if (!Array.isArray(hits) || !hits.every(isHit))
@@ -289,7 +311,7 @@ export async function syncReport(
     speed: script.speed,
   };
   return printSync(
-    await measureSync(mp4, timing, script, loadHits(work), {
+    await measureSync(mp4, timing, script, loadHits(work, script), {
       audio,
       ...(picture ? { picture } : {}),
     }),
@@ -310,7 +332,12 @@ export async function syncPreview(
   const fps = 60;
   const draw = (f: number) => film.frame(f / fps);
   return printSync(
-    await measureSyncPictures({ draw, fps, ahead: film.pages }, timing, script, loadHits(work)),
+    await measureSyncPictures(
+      { draw, fps, ahead: film.pages },
+      timing,
+      script,
+      loadHits(work, script)
+    ),
     work,
     script,
     timing

@@ -41,6 +41,7 @@ import {
   type Timing,
 } from "./work.ts";
 import {
+  checkHits,
   runBeatBgm,
   runScore,
   runSync,
@@ -316,6 +317,7 @@ function checkInputs(work: string, script: Script): void {
       `narration missing for: ${missing.join(", ")} (run "motion-render narrate ${work}")`
     );
   if (!script.bpm) bgmFile(work);
+  checkHits(work, script);
   checkSfx(work, script);
 }
 
@@ -427,6 +429,7 @@ async function buildEstimate(film: Film, fps: number, blur: number): Promise<str
 async function preview(work: string, out?: string): Promise<void> {
   const script = loadScript(work);
   const timing = loadTiming(work);
+  checkHits(work, script);
   const filmDir = join(work, "film");
   checkFilmDir(filmDir);
   if (isHtmlFilm(filmDir)) writeKitTiming(work);

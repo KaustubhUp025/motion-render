@@ -102,25 +102,25 @@ function offBars(wav: string): number {
   return Math.min(off, BAR - off);
 }
 
-describe("a score from a file in audio/choices", () => {
-  let log: string[];
-  beforeEach(() => {
-    log = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() => {
-        throw new Error("score makes no request");
-      })
-    );
-    vi.spyOn(console, "log").mockImplementation((s: string) => void log.push(s));
-    vi.spyOn(console, "error").mockImplementation(() => {});
-  });
-  afterEach(() => {
-    played.around = undefined;
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-  });
+let log: string[];
+beforeEach(() => {
+  log = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => {
+      throw new Error("score makes no request");
+    })
+  );
+  vi.spyOn(console, "log").mockImplementation((s: string) => void log.push(s));
+  vi.spyOn(console, "error").mockImplementation(() => {});
+});
+afterEach(() => {
+  played.around = undefined;
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
+describe("a score from a file in audio/choices", () => {
   it("measures the file itself, keeps the takes, and comes back to the take's score", async () => {
     const { dir, bars } = work();
     const take = { take: 1, bars: `4-${3 + bars}` };
@@ -141,7 +141,7 @@ describe("a score from a file in audio/choices", () => {
     // the take's bar starts played on this file, as a measurement of other music would: 47 ms late
     const out = tempDir();
     const wrong = { ...savedTake(dir, 1), file: alt.file, sha256: hash(join(dir, alt.file)) };
-    renderScore(dir, loadScript(dir), loadTiming(dir), wrong, out);
+    renderScore(dir, loadScript(dir), loadTiming(dir), wrong, { out });
     expect(offBars(join(out, "score.wav"))).toBeGreaterThan(0.03);
 
     // its bars are counted on the file, and its table comes before the refusal
@@ -188,7 +188,9 @@ describe("a score from a file in audio/choices", () => {
     await runScore(dir);
     expect(stale(dir)).not.toThrow();
   });
+});
 
+describe("music that changes after it was measured", () => {
   it("plays the music it measured while other music is put under its name", async () => {
     const { dir, bars } = work();
     const alt = { file: "audio/choices/alt.wav", bars: `0-${bars - 1}` };
@@ -241,7 +243,9 @@ describe("a score from a file in audio/choices", () => {
     score(dir, alt);
     await refused();
   });
+});
 
+describe("the music file a score may name", () => {
   it("reads only a plain audio file in the work's audio/choices", async () => {
     const { dir } = work();
     const refused = async (file: string, why: RegExp): Promise<void> => {

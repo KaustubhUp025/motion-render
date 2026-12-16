@@ -462,15 +462,18 @@ describe("takes, scoring, mixing and measuring a beat-synced work", () => {
     const work = workDir({ ...BEAT_SCRIPT, bpm: undefined }, { intro: 1, rise: 1, drop: 1 });
     writeTiming(work, loadScript(work));
     await expect(runScore(work)).rejects.toThrow(/beat-synced films/);
-    const beat = workDir(BEAT_SCRIPT, { intro: 1.3, rise: 2.2, drop: 1.0 });
+    const cut = { take: 1, bars: "0" };
+    const beat = workDir({ ...BEAT_SCRIPT, score: cut }, { intro: 1.3, rise: 2.2, drop: 1.0 });
     writeTiming(beat, loadScript(beat));
     const mp4 = join(beat, "film.mp4");
     testMp4(mp4, 11, [], []);
     await expect(runSync(beat, mp4)).rejects.toThrow(/no score yet/);
+    // the hits of a score, with the record "score" writes next to them
     writeFileSync(
       join(beat, "audio", "hits.json"),
       JSON.stringify({ bpm: 120, bar: 2, hits: KICKS })
     );
+    writeFileSync(join(beat, "audio", "score.json"), JSON.stringify({ ...cut, loud: -10 }));
     await expect(runSync(beat, mp4)).rejects.toThrow(/sync problems/);
     writeFileSync(join(beat, "audio", "hits.json"), JSON.stringify({ hits: [{ t: "x" }] }));
     await expect(runSync(beat, mp4)).rejects.toThrow(/malformed/);

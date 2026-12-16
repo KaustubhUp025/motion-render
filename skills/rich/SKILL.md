@@ -355,8 +355,9 @@ Lyria は区間を 4・8 小節に丸め、0〜4 小節ずらし、ときに抜�
    検査は 1 拍目の一打と音量だけを見るので、1 発のはずの一打が 2 発でも通る。聴いていなければ、聴いていないと報告する
 6. 同期を確かめる。`preview` で `sync: ok` を見てから `build` し、`audio:` の行（MP4 の中の曲のずれ）を見る
 
-`score` の後に、曲のファイル名・ファイルの中身・`bars`・`bpm` のどれかが変わると、`build` は
-`script.json's "score" changed since the score was made` で止まる。`score` をやり直す。
+`score` の後に、曲のファイル名・ファイルの中身・`bars`・`bpm` のどれかが変わるか、`take` と `file` を切り替えると、
+`preview`・`build`・`sync` は前の曲の一打を使わず、`script.json's "score" changed since the score was made` で止まる。
+`score` をやり直す。`score` は曲を 1 回だけ読み、測るのも並べるのもその中身から行う。
 
 **戻す**: `score` を手順 1 で写した `{ "take": …, "bars": … }` に戻し、`motion-render score <work>` を実行する。
 `audio/score.wav`・`audio/hits.json`・`film/kit/timing.js` が、元の候補の曲で書き直される。
