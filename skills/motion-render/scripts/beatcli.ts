@@ -216,8 +216,9 @@ function checkTakeTempo(work: string, script: Script, take: Take, bpm: number): 
 
 // The tempo a take was measured at when it is not `bpm`. A take records it. An older one is told by
 // its bar starts, stored to the ms: its first and last are (bars - 1) bars of 240 / bpm s apart, up
-// to 1 ms of rounding at the two ends, so two bars tell 0.2 BPM apart anywhere in 60-200 BPM (1.2 ms
-// a bar at 200). With no or one bar it tells no tempo and is scored as before.
+// to 1 ms of rounding at the two ends, so a span 2 ms off is always told apart: 0.2 BPM is 2 ms a
+// bar at about 155 BPM and 1.2 ms at 200, so two bars tell it below that, three anywhere in 60-200.
+// With no or one bar it tells no tempo and is scored as before.
 function measuredAt(take: Take, bpm: number): number | undefined {
   if (take.targetBpm !== undefined) return take.targetBpm === bpm ? undefined : take.targetBpm;
   const n = take.bars.length - 1;
