@@ -174,7 +174,7 @@ function cutShort(work: string, dir: string, names: string[]): string[] {
 const cutShortError = (files: string[], rerun: string): Error => {
   const [it, is] = files.length === 1 ? ["it", "is"] : ["them", "are"];
   return new Error(
-    `Left by a run that stopped while saving music: ${files.join(", ")}. ${files.length === 1 ? "It" : "They"} may be whole or cut off, and no record lists ${it}, so ${it} ${is} kept as ${it} ${is} and nothing was generated. Listen to ${it} and move ${it} out of audio/ (under another name, to keep ${it}), then ${rerun}.`
+    `Left by a run that stopped while saving music: ${files.join(", ")}. ${files.length === 1 ? "It" : "They"} may be whole or cut off, and no record lists ${it}, so ${it} ${is} kept as ${it} ${is} and nothing was generated. Listen to ${it} and move ${it} out of audio/ (under a name that no file has yet, to keep ${it}), then ${rerun}.`
   );
 };
 
@@ -339,26 +339,41 @@ function keepOrMake(work: string, last: ReturnType<typeof savedTakes>, ask: Requ
   return { takes, todo: [], lines };
 }
 
+// What stops a run from making takes `ns` before it asks for anything: the .tmp a run left while saving
+// one of them, and, unless --new (`listed` null), a file of one of them, in either format, that bgm.json
+// (`listed`) does not list. Both the check before asking and the hint after takes fail use it, so the
+// hint names all the next run stops on.
+function takeBlockers(
+  work: string,
+  ns: number[],
+  listed: string[] | null
+): { left: string[]; stray: string[] } {
+  const left = cutShort(
+    work,
+    "audio/bgm",
+    ns.map((n) => `take${n}`)
+  );
+  const stray =
+    listed === null
+      ? []
+      : strays(work, "audio/bgm", /^take\d+\.(mp3|wav)$/, listed).filter((f) =>
+          ns.includes(takeNumber(f))
+        );
+  return { left, stray };
+}
+
 // The plan for this run. `fresh` (--new) keeps none. A take to be made that a stopped run left as a
 // .tmp stops the run before anything is asked, and so does one whose file is there but not in bgm.json,
 // in either format, unless --new asks to replace it.
 function takePlan(work: string, ask: Required<Saved>, fresh: boolean): Plan {
   const last = fresh ? null : savedTakes(work);
   const plan = keepOrMake(work, last, ask);
-  const left = cutShort(
-    work,
-    "audio/bgm",
-    plan.todo.map((n) => `take${n}`)
-  );
+  const { left, stray } = takeBlockers(work, plan.todo, fresh ? null : (last?.takes ?? []));
   if (left.length)
     throw cutShortError(
       left,
       `"motion-render bgm ${work}${fresh ? " --new" : ""}" makes takes ${numbers(plan.todo)} (${cost(ask.model, plan.todo.length)})`
     );
-  if (fresh) return plan;
-  const stray = strays(work, "audio/bgm", /^take\d+\.(mp3|wav)$/, last?.takes ?? []).filter((f) =>
-    plan.todo.includes(takeNumber(f))
-  );
   if (stray.length)
     throw strayError(
       stray,
@@ -368,9 +383,27 @@ function takePlan(work: string, ask: Required<Saved>, fresh: boolean): Plan {
   return plan;
 }
 
-// What to run after some takes failed. A failed take whose number still has a file that is not one of
-// these takes (an earlier run's, after --new, or one this run saved and could not record) stops the next
-// run, so that file is named with the way to move it before the takes are made again.
+// After takes `ns` failed, the files that stop the run that makes them again (with --new when `fresh`)
+// before it asks for anything, each with what it is, and what to do: none when nothing stops it. The
+// files are found as that run will find them (takeBlockers, bgm.json as it is now). No path to move them
+// to is given: a file the user keeps there would be written over.
+function blockedLines(work: string, ns: number[], fresh: boolean, model: string): string[] {
+  const { left, stray } = takeBlockers(work, ns, fresh ? null : (savedTakes(work)?.takes ?? []));
+  const files = [...left, ...stray].sort();
+  if (!files.length) return [];
+  const again = `"motion-render bgm ${work}${fresh ? " --new" : ""}"`;
+  const one = files.length === 1;
+  return [
+    ...files.map((f) =>
+      left.includes(f)
+        ? `bgm: take ${takeNumber(f)}: ${f} is what this run was saving when it failed: paid for, whole or cut off.`
+        : `bgm: take ${takeNumber(f)}: ${f} is not one of these takes (an earlier run made it, or this run saved it and could not record it).`
+    ),
+    `bgm: ${again} stops on ${one ? "it" : "them"} and makes nothing. To keep ${one ? "it" : "them"}, move ${one ? "it" : "each"} out of audio/ under a name that no file has yet (a file already under that name would be lost); then ${again} makes takes ${numbers(ns)} (${cost(model, ns.length)}).`,
+  ];
+}
+
+// What to run after some takes failed.
 function failedLines(
   work: string,
   takes: string[],
@@ -380,21 +413,12 @@ function failedLines(
 ): string[] {
   const head = `bgm: ${failed.length} of ${TAKES} takes failed (${failed.join("; ")}). Takes ${numbers(takes.map(takeNumber))} are kept`;
   const billed = "a take that was not blocked may already have been billed.";
-  const again = `"motion-render bgm ${work}"`;
-  const blocking = strays(work, "audio/bgm", /^take\d+\.(mp3|wav)$/, takes).filter((f) =>
-    ns.includes(takeNumber(f))
-  );
-  if (!blocking.length)
-    return [`${head}. ${again} makes only the missing ones (${cost(model, ns.length)}); ${billed}`];
-  return [
-    `${head}; ${billed}`,
-    ...blocking.map((f) => {
-      const n = takeNumber(f);
-      const old = join(work, `take${n}.old.${f.slice(f.lastIndexOf(".") + 1)}`);
-      return `bgm: take ${n}: ${f} is not one of these takes (an earlier run made it, or this run saved it and could not record it), so ${again} stops on it and makes nothing. To keep it, move it away: mv "${join(work, f)}" "${old}"`;
-    }),
-    `bgm: with ${blocking.length === 1 ? "it" : "them"} moved, then ${again} makes takes ${numbers(ns)} (${cost(model, ns.length)}).`,
-  ];
+  const blocked = blockedLines(work, ns, false, model);
+  if (!blocked.length)
+    return [
+      `${head}. "motion-render bgm ${work}" makes only the missing ones (${cost(model, ns.length)}); ${billed}`,
+    ];
+  return [`${head}; ${billed}`, ...blocked];
 }
 
 // Writes audio/bgm/take<n>.<ext> from <work>/score.txt, the music direction Claude writes after the
@@ -454,10 +478,12 @@ async function makeTakes(
   });
   failed.sort(); // "take <n>: ...", in the order of the takes
   failedNs.sort((a, b) => a - b);
-  if (!takes.length)
+  if (!takes.length) {
+    const blocked = blockedLines(work, failedNs, fresh, model);
     throw new Error(
-      `Lyria returned no take (${failed.join("; ")}). To try again: motion-render bgm ${work}${fresh ? " --new" : ""} (${cost(model, TAKES)})`
+      `Lyria returned no take (${failed.join("; ")}).${blocked.length ? `\n${blocked.join("\n")}` : ` To try again: motion-render bgm ${work}${fresh ? " --new" : ""} (${cost(model, TAKES)})`}`
     );
+  }
   if (failed.length) lines.push(...failedLines(work, takes, failed, failedNs, model));
   return { made: takes, lines };
 }
