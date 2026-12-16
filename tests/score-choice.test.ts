@@ -348,6 +348,10 @@ describe("one command at a time on a work's score", () => {
   });
 });
 
+// What a film without a beat is told to run: narrate, then the same command again (no bgm or score).
+const beatless =
+  /: run "motion-render narrate [^"]*" to lay the scenes out without a beat, then run this command again\s*$/;
+
 describe("the tempo of the hits a film is drawn from", () => {
   const tempo = (s: string, t: string, h: string): RegExp =>
     new RegExp(
@@ -373,7 +377,7 @@ describe("the tempo of the hits a film is drawn from", () => {
     );
     const preview = spawnSync(process.execPath, [CLI, "preview", dir], { encoding: "utf8" });
     expect(preview.stderr).toMatch(tempo("none", "120", "120"));
-    expect(preview.stderr).toMatch(narrate);
+    expect(preview.stderr).toMatch(beatless);
     await expect(runSync(dir, join(dir, "film.mp4"))).rejects.toThrow(tempo("none", "120", "120"));
   });
 

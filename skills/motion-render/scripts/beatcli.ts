@@ -207,14 +207,29 @@ function rescore(work: string, script: Script): string {
 // A take measured at another tempo is locked to that tempo, its bars that tempo's bar apart: played
 // on the film's bars it would keep the old tempo.
 function checkTakeTempo(work: string, script: Script, take: Take, bpm: number): void {
-  const first = take.bars[0],
-    last = take.bars.at(-1);
-  if (!first || !last || first === last) return;
-  const at = (240 * (take.bars.length - 1)) / (last.t - first.t);
-  if (Math.abs(at - bpm) > 0.25)
+  const at = measuredAt(take, bpm);
+  if (at !== undefined)
     throw new Error(
-      `take ${take.take} was measured at ${Math.round(at * 10) / 10} BPM, the film is at ${bpm}: run ${rescore(work, script)}`
+      `take ${take.take} was measured at ${at} BPM, the film is at ${bpm}: run ${rescore(work, script)}`
     );
+}
+
+// The tempo a take was measured at when it is not `bpm`. A take records it. An older one is told by
+// its bar starts, stored to the ms: its first and last are (bars - 1) bars of 240 / bpm s apart, up
+// to 1 ms of rounding at the two ends, so two bars tell 0.2 BPM apart anywhere in 60-200 BPM (1.2 ms
+// a bar at 200). With no or one bar it tells no tempo and is scored as before.
+function measuredAt(take: Take, bpm: number): number | undefined {
+  if (take.targetBpm !== undefined) return take.targetBpm === bpm ? undefined : take.targetBpm;
+  const n = take.bars.length - 1;
+  if (n < 1) return undefined;
+  const span = take.bars[n]!.t - take.bars[0]!.t;
+  if (Math.abs(span - (240 * n) / bpm) <= 0.001 + 1e-9) return undefined;
+  const at = (240 * n) / span;
+  // shown to a tenth, or as far as tells it from the film's
+  for (let d = 1; ; d++) {
+    const shown = Math.round(at * 10 ** d) / 10 ** d;
+    if (shown !== bpm || d >= 6) return shown;
+  }
 }
 
 // "score" writes the score files one after another: one run at a time (lock.ts).
@@ -285,8 +300,11 @@ function checkTempo(work: string, script: Script, recorded: unknown): void {
   const all = [script.bpm, timing, hits, ...(recorded === undefined ? [] : [recorded])];
   if (script.bpm && all.every((b) => b === script.bpm)) return;
   const show = (b: unknown): string => (typeof b === "number" ? String(b) : "none");
-  const fix =
-    script.bpm === timing
+  // A film without "bpm" plays no score: once the scenes are laid out without a beat, the hits are
+  // left out and the command goes on.
+  const fix = !script.bpm
+    ? `run "motion-render narrate ${work}" to lay the scenes out without a beat, then run this command again`
+    : script.bpm === timing
       ? `run ${rescore(work, script)}`
       : `run "motion-render narrate ${work}" to lay the scenes out at script.json's tempo, then ${rescore(work, script)}`;
   const record = recorded === undefined ? "" : `, audio/score.json ${show(recorded)}`;

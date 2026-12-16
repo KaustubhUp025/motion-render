@@ -41,6 +41,7 @@ export interface Take {
   take: number;
   file: string;
   measured: number; // BPM as generated
+  targetBpm?: number; // the film's tempo it was measured at and locked to (none in older takes.json)
   filter: string; // ffmpeg filter that locks it to the film's tempo
   beat: number; // s per beat after the lock
   votes: { kick: number[]; change: number[] };
@@ -87,6 +88,7 @@ export function measureTake(
     take,
     file,
     measured: Math.round(raw.bpm * 100) / 100,
+    targetBpm: bpm,
     filter,
     beat: tempo.T,
     votes: tempo.votes,
@@ -215,6 +217,7 @@ function isTake(v: unknown): v is Take {
     typeof v.take === "number" &&
     typeof v.file === "string" &&
     typeof v.filter === "string" &&
+    (v.targetBpm === undefined || typeof v.targetBpm === "number") &&
     Array.isArray(v.bars)
   );
 }
