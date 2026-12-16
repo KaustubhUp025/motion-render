@@ -25,7 +25,8 @@ function retryDelay(body: unknown): unknown {
 }
 
 // The wait a speech or sound-effect 429 asks for: Gemini's RetryInfo or a Retry-After header in
-// seconds, else `fallback` ms. Never more than a minute at a time: these calls are free to ask again.
+// seconds, else `fallback` ms. Never more than a minute at a time, as narration and sound effects have
+// always waited; music waits as long as its 429 asks (paidWait).
 export function busyWait(body: unknown, retryAfter: string | null, fallback: number): number {
   const delay = retryDelay(body);
   const s = typeof delay === "string" ? parseFloat(delay) : Number(retryAfter ?? NaN);
