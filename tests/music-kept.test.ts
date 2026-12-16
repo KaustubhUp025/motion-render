@@ -186,6 +186,8 @@ describe("take files bgm.json does not list, beside a bgm.json that can be read"
     const dir = beatWork();
     gemini.fetch.mockImplementation(async () => song("old"));
     await bgmTakes(dir, loadScript(dir), 120, TIMING);
+    // a file the user keeps, under the name an old take could be moved to
+    writeFileSync(join(dir, "take2.old.mp3"), "mine");
     let n = 0;
     gemini.fetch.mockImplementation(async () => (++n === 2 ? blocked() : song("new")));
 
@@ -196,8 +198,9 @@ describe("take files bgm.json does not list, beside a bgm.json that can be read"
     const said = lines.join("\n");
     expect(said).not.toMatch(/makes only the missing ones/);
     expect(said).toMatch(
-      /take 2: audio\/bgm\/take2\.mp3 is not one of these takes .*"motion-render bgm .*" stops on it and makes nothing.*mv ".*audio\/bgm\/take2\.mp3" ".*\/take2\.old\.mp3".*then "motion-render bgm .*" makes takes 2 \(\$0\.10 with lyria-4\)/s
+      /take 2: audio\/bgm\/take2\.mp3 is not one of these takes .*"motion-render bgm .*" stops on it and makes nothing.*move it out of audio\/ under a name that no file has yet.*then "motion-render bgm .*" makes takes 2 \(\$0\.10 with lyria-4\)/s
     );
+    expect(said).not.toMatch(/\bmv\b|\.old\./);
     gemini.fetch.mockClear();
 
     await expect(bgmTakes(dir, loadScript(dir), 120, TIMING)).rejects.toThrow(
@@ -206,12 +209,14 @@ describe("take files bgm.json does not list, beside a bgm.json that can be read"
     expect(gemini.fetch).not.toHaveBeenCalled();
 
     // moved as it says, the next run makes take 2 only
-    renameSync(join(dir, "audio", "bgm", "take2.mp3"), join(dir, "take2.old.mp3"));
+    renameSync(join(dir, "audio", "bgm", "take2.mp3"), join(dir, "take2-earlier.mp3"));
     gemini.fetch.mockImplementation(async () => song("new-2"));
     const next = await bgmTakes(dir, loadScript(dir), 120, TIMING);
     expect(gemini.fetch).toHaveBeenCalledTimes(1);
     expect(next.made).toHaveLength(4);
     expect(read(dir, "audio", "bgm", "take2.mp3")).toBe("new-2");
+    expect(read(dir, "take2.old.mp3")).toBe("mine");
+    expect(read(dir, "take2-earlier.mp3")).toBe("old");
   });
 
   it("names the old take that stays apart from a take that is only missing, when --new brings back only some", async () => {
