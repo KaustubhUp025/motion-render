@@ -84,7 +84,7 @@ const DEFAULTS = {
   voice: "Kore",
   speed: 1.1,
   ttsModel: "gemini-3.8-flash-tts",
-  bgmModel: "lyria-3.5",
+  bgmModel: "lyria-4",
   bgmVolume: 0.15,
   sfxVolume: 1, // 1 = leveled 4 dB under the narration (sfx.ts)
   lead: 0.25, // silence before each scene's narration

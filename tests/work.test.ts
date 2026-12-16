@@ -26,7 +26,7 @@ describe("loadScript", () => {
       voice: "Kore",
       speed: 1.1,
       ttsModel: "gemini-3.8-flash-tts",
-      bgmModel: "lyria-3.5",
+      bgmModel: "lyria-4",
       bgmVolume: 0.15,
       sfxVolume: 1,
       lead: 0.25,
@@ -37,6 +37,10 @@ describe("loadScript", () => {
       { id: "intro", name: "Intro", narration: "はじめに", sfx: [] },
       { id: "flow", narration: "流れ", sfx: [] },
     ]);
+  });
+
+  it("keeps a BGM model the script names", () => {
+    expect(loadScript(workDir({ ...SCRIPT, bgmModel: "lyria-3.5" })).bgmModel).toBe("lyria-3.5");
   });
 
   it("reads each scene's sound effects, filling in the length and the script-wide volume", () => {

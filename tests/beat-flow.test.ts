@@ -18,6 +18,7 @@ import {
   scoreInput,
   timingTable,
 } from "../skills/motion-render/scripts/beatcli.ts";
+import { bgmTakes } from "../skills/motion-render/scripts/music.ts";
 import { drumTrack, tempDir, workDir } from "./helpers.ts";
 
 const BEAT_SCRIPT = {
@@ -456,6 +457,27 @@ describe("takes, scoring, mixing and measuring a beat-synced work", () => {
     const again = readFileSync(takes, "utf8");
     expect(again).toMatch(/played -?0\.\d% faster to 118 BPM/);
     expect(again).not.toMatch(/^tempo:/m);
+  });
+
+  it("measures takes from before Lyria 4 again without asking for new ones, on a plain run and with --again", async () => {
+    const work = workDir(BEAT_SCRIPT, { intro: 1.3, rise: 2.2, drop: 1.0 });
+    const timing = writeTiming(work, loadScript(work));
+    writeFileSync(join(work, "score.txt"), "Score for a film. [0:00 - 0:06] build. [0:06] drop.");
+    // only the takes: measuring them here too would add a third measuring run to the two below
+    await bgmTakes(work, loadScript(work), 120, timing);
+    const bgmJson = join(work, "audio", "bgm.json");
+    const { takes, prompt } = JSON.parse(readFileSync(bgmJson, "utf8"));
+    // what an earlier version wrote: no direction, tempo or model
+    writeFileSync(bgmJson, JSON.stringify({ takes, prompt }));
+    writeFileSync(join(work, "score.txt"), "A rewritten direction.");
+    const made = vi.mocked(fetch).mock.calls.length;
+
+    await runBeatBgm(work, loadScript(work), 120);
+    await runBeatBgm(work, loadScript(work), 120, true);
+    expect(vi.mocked(fetch).mock.calls.length).toBe(made);
+    const tables = readFileSync(join(work, "audio", "bgm", "takes.txt"), "utf8");
+    expect(tables).toMatch(/^take 4: audio\/bgm\/take4\.wav/m);
+    expect(JSON.parse(readFileSync(bgmJson, "utf8"))).toEqual({ takes, prompt });
   });
 
   it("refuses to score a film without a beat, and fails sync with its problems", async () => {

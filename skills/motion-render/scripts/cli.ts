@@ -16,7 +16,6 @@ import { repeatIssues } from "./repeat.ts";
 import { writeKit, writeKitTiming } from "./kit.ts";
 import {
   narrate,
-  bgm,
   bgmFile,
   mix,
   findFfmpeg,
@@ -28,6 +27,7 @@ import {
   FFMPEG_MS,
   type Finish,
 } from "./audio.ts";
+import { bgm } from "./music.ts";
 import { lookGraph, lookImage } from "./look.ts";
 import { MOTION_SIZE } from "./sync.ts";
 import { limit } from "./limit.ts";
@@ -60,10 +60,14 @@ import { mp4Picture, writeSheet } from "./sheet.ts";
 const USAGE = `usage (one work dir per video; see SKILL.md for its layout):
   motion-render narrate <work>            Narrate every scene of <work>/script.json (Gemini TTS)
                                           and write the scene lengths to <work>/timing.json.
-  motion-render bgm <work> [--again]      Make the BGM from script.json's "bgm" prompt (Lyria). With "bpm":
+  motion-render bgm <work> [--again | --new]
+                                          Make the BGM from script.json's "bgm" prompt (Lyria). With "bpm":
                                           four takes from <work>/score.txt, each shown bar by bar, and a
-                                          draft of the bars to play for each, best first. --again measures
-                                          the last takes again at script.json's "bpm" (no new takes).
+                                          draft of the bars to play for each, best first. Music made for
+                                          the same direction is kept, and only takes that failed are made
+                                          again (each piece is billed). --again measures the last takes
+                                          again at script.json's "bpm" (no new takes). --new makes new
+                                          music even for the same direction.
   motion-render score <work>              Beat-synced films: play script.json's "score" (a take and its
                                           bars) onto the film's bars (audio/score.wav) and write its drum
                                           hits for the film (audio/hits.json, kit/timing.js).
@@ -220,12 +224,15 @@ async function runNarrate(work: string): Promise<void> {
   console.log(`total: ${timing.total}s -> ${join(work, "timing.json")}`);
 }
 
-async function runBgm(work: string, again: boolean): Promise<void> {
+async function runBgm(work: string, again: boolean, fresh: boolean): Promise<void> {
+  if (again && fresh)
+    throw new Error("bgm takes --again (measure the kept takes) or --new, not both");
   const script = loadScript(work);
-  if (script.bpm) return runBeatBgm(work, script, script.bpm, again);
+  if (script.bpm) return runBeatBgm(work, script, script.bpm, again, fresh);
   if (again) throw new Error('bgm --again measures the takes of a beat-synced film (with "bpm")');
-  const file = await bgm(work, script, loadTiming(work).total);
-  console.log(`bgm: ${file}`);
+  const { made, lines } = await bgm(work, script, loadTiming(work).total, fresh);
+  for (const line of lines) console.log(line);
+  console.log(`bgm: ${made}`);
 }
 
 async function runSfx(work: string): Promise<void> {
@@ -377,6 +384,7 @@ function buildFinish(script: Script, timing: Timing, fps: number): Finish | unde
 interface Options {
   fps: number; // build: --fps
   again: boolean; // bgm: --again
+  fresh: boolean; // bgm: --new
 }
 
 interface Command {
@@ -448,7 +456,7 @@ async function preview(work: string, out?: string): Promise<void> {
 
 const COMMANDS = new Map<string, Command>([
   ["narrate", { args: [1, 1], run: ([w]) => runNarrate(resolve(w!)) }],
-  ["bgm", { args: [1, 1], run: ([w], { again }) => runBgm(resolve(w!), again) }],
+  ["bgm", { args: [1, 1], run: ([w], { again, fresh }) => runBgm(resolve(w!), again, fresh) }],
   ["score", { args: [1, 1], run: ([w]) => runScore(resolve(w!)) }],
   ["sync", { args: [2, 2], run: ([w, m]) => runSync(resolve(w!), resolve(m!)) }],
   ["sfx", { args: [1, 1], run: ([w]) => runSfx(resolve(w!)) }],
@@ -487,6 +495,7 @@ async function main(): Promise<void> {
     options: {
       fps: { type: "string" }, // build: 30, or 60 for a beat-synced film
       again: { type: "boolean" }, // bgm: measure the last takes again, without new ones
+      new: { type: "boolean" }, // bgm: new music even for the same direction (billed again)
       help: { type: "boolean", short: "h" },
       version: { type: "boolean", short: "v" },
     },
@@ -501,7 +510,11 @@ async function main(): Promise<void> {
   const target = cmd === "prepare" ? rest[1] : rest[0];
   const work = LOGGED.has(cmd) && target ? workOf(target) : null;
   return timed(work, cmd, () =>
-    command.run(rest, { fps: Number(values.fps), again: values.again === true })
+    command.run(rest, {
+      fps: Number(values.fps),
+      again: values.again === true,
+      fresh: values.new === true,
+    })
   );
 }
 

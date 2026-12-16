@@ -3,7 +3,7 @@
 import { existsSync, writeFileSync } from "node:fs";
 import { tempDir } from "./temp.ts";
 import { join, resolve } from "node:path";
-import { bgmTakes } from "./audio.ts";
+import { bgmTakes } from "./music.ts";
 import { clock, loadScript, loadTiming, type Script, type Timing } from "./work.ts";
 import { filmTable, loadTakes, measureTake, renderScore, takeTable, type Take } from "./score.ts";
 import { draftScores, type Draft } from "./draft.ts";
@@ -145,16 +145,20 @@ export async function runBeatBgm(
   work: string,
   script: Script,
   bpm: number,
-  again = false
+  again = false,
+  fresh = false
 ): Promise<void> {
-  const files = again ? keptTakes(work) : await bgmTakes(work, script, bpm);
+  const timing = loadTiming(work);
+  const { made: files, lines } = again
+    ? { made: keptTakes(work), lines: [] }
+    : await bgmTakes(work, script, bpm, timing, fresh);
   const measured = files.map((f) =>
     measureTake(work, f, Number(/take(\d+)/.exec(f)?.[1] ?? 0), bpm)
   );
   // Before the drafts: a take whose bars Beat This! moved is drafted on its new bars.
   const { takes, notes } = await checkDownbeats(work, measured, bpm);
   writeFileSync(join(work, "audio", "bgm", "takes.json"), JSON.stringify(takes));
-  const drafts = rankDrafts(work, script, draftScores(takes, loadTiming(work), bpm)).map(
+  const drafts = rankDrafts(work, script, draftScores(takes, timing, bpm)).map(
     (d) =>
       `draft: { "take": ${d.take}, "bars": "${d.bars}" }  (${d.checks} check lines, ${d.moments} moments, ${d.joins} joins)`
   );
@@ -163,6 +167,7 @@ export async function runBeatBgm(
     ...takes.map((t) => [takeTable(t, bpm), notes.get(t.take)].filter(Boolean).join("\n")),
     drafts.join("\n"),
     ...(advice ? [advice] : []),
+    ...lines,
   ].join("\n\n");
   writeFileSync(join(work, "audio", "bgm", "takes.txt"), `${text}\n`);
   console.log(text);
