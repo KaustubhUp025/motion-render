@@ -220,9 +220,9 @@ function audioParts(json: unknown): { audio: Audio | null; text: string } {
   return { audio, text: text.join("\n\n") };
 }
 
-// Why a response without audio was blocked: a blocked prompt sets promptFeedback.blockReason, a blocked
-// answer the candidate's finishReason. Null when nothing says it was blocked.
-function blockReason(json: unknown): string | null {
+// Why a response came back without audio: a blocked prompt sets promptFeedback.blockReason, a stopped
+// answer the candidate's finishReason. Null when nothing says why.
+function stopReason(json: unknown): { reason: string; text: string } | null {
   const feedback = field(json, "promptFeedback");
   const candidates = field(json, "candidates");
   const first: unknown = Array.isArray(candidates) ? candidates[0] : undefined;
@@ -231,7 +231,22 @@ function blockReason(json: unknown): string | null {
     [field(first, "finishReason"), field(first, "finishMessage")],
   ].find(([r]) => typeof r === "string" && r !== "STOP") ?? [null, null];
   if (typeof reason !== "string") return null;
-  return typeof message === "string" && message ? `${reason}: ${message}` : reason;
+  return {
+    reason,
+    text: typeof message === "string" && message ? `${reason}: ${message}` : reason,
+  };
+}
+
+// What a paid request that came back without audio for `stop` costs. Google's Lyria pages name only a
+// safety block with no audio as free, so any other reason may have been billed.
+function stopError(model: string, stop: { reason: string; text: string }): Error {
+  return stop.reason === "SAFETY"
+    ? new Error(
+        `${model}: the request was blocked (${stop.text}). Blocked requests are not billed; asking the same again would be blocked again, so rewrite the direction`
+      )
+    : new Error(
+        `${model}: the request was stopped without audio (${stop.text}). ${ONCE}; asking the same again would likely be stopped again, so rewrite the direction`
+      );
 }
 
 const timedOut = (e: unknown): boolean => field(e, "name") === "TimeoutError";
@@ -279,11 +294,8 @@ export async function generateAudio(
     const json = await post(model, key, body, call);
     const { audio, text } = audioParts(json);
     if (audio) return { ...audio, text };
-    const blocked = call.paid ? blockReason(json) : null;
-    if (blocked)
-      throw new Error(
-        `${model}: the request was blocked (${blocked}). Blocked requests are not billed; asking the same again would be blocked again, so rewrite the direction`
-      );
+    const stop = call.paid ? stopReason(json) : null;
+    if (stop) throw stopError(model, stop);
     throw new Error(`${model}: no audio in the response${call.paid ? `. ${ONCE}` : ""}`);
   };
   return withRetries(model, attempt, call.paid ? 1 : RETRIES);

@@ -178,6 +178,26 @@ const cutShortError = (files: string[], rerun: string): Error => {
   );
 };
 
+// Stops the run before anything is asked when a stopped run's .tmp (`left`) or music bgm.json does not
+// list (`stray`) is in the way, naming both at once: moving what is named lets the next run go on.
+// `rerun` is what runs then, `make` what the strays stand in the way of, `fresh` what --new does.
+function stopBefore(
+  left: string[],
+  stray: string[],
+  rerun: string,
+  make: string,
+  fresh: string
+): void {
+  if (!stray.length) {
+    if (left.length) throw cutShortError(left, rerun);
+    return;
+  }
+  if (!left.length) throw strayError(stray, make, fresh);
+  throw new Error(
+    `${cutShortError(left, `move the files below as well, and ${rerun}`).message}\n${strayError(stray, make, `with the .tmp moved, ${fresh}`).message}`
+  );
+}
+
 function readMeta(work: string): Json | null {
   const file = join(work, "audio", "bgm.json");
   if (!existsSync(file)) return null;
@@ -271,20 +291,14 @@ async function makePiece(
     return { made: join(dir, kept.file), lines: keptPieceLines(work, kept, script, seconds) };
   if (kept && !fresh)
     console.error(`bgm: "bgm" in script.json changed since the last piece: making a new one`);
-  const left = cutShort(work, "audio", ["bgm"]);
-  if (left.length)
-    throw cutShortError(
-      left,
-      `"motion-render bgm ${work}${fresh ? " --new" : ""}" makes a new piece (${cost(model, 1)})`
-    );
   const listed = kept ? [`audio/${kept.file}`] : [];
-  const stray = fresh ? [] : strays(work, "audio", /^bgm\.(mp3|wav)$/, listed);
-  if (stray.length)
-    throw strayError(
-      stray,
-      "a new piece",
-      `"motion-render bgm ${work} --new" replaces them with a new piece (${cost(model, 1)})`
-    );
+  stopBefore(
+    cutShort(work, "audio", ["bgm"]),
+    fresh ? [] : strays(work, "audio", /^bgm\.(mp3|wav)$/, listed),
+    `"motion-render bgm ${work}${fresh ? " --new" : ""}" makes a new piece (${cost(model, 1)})`,
+    "a new piece",
+    `"motion-render bgm ${work} --new" replaces them with a new piece (${cost(model, 1)})`
+  );
   mkdirSync(dir, { recursive: true });
   const prompt = piecePrompt(script.bgm, seconds, model);
   console.error(`bgm: asking ${model} for one piece (${cost(model, 1)})`);
@@ -369,17 +383,13 @@ function takePlan(work: string, ask: Required<Saved>, fresh: boolean): Plan {
   const last = fresh ? null : savedTakes(work);
   const plan = keepOrMake(work, last, ask);
   const { left, stray } = takeBlockers(work, plan.todo, fresh ? null : (last?.takes ?? []));
-  if (left.length)
-    throw cutShortError(
-      left,
-      `"motion-render bgm ${work}${fresh ? " --new" : ""}" makes takes ${numbers(plan.todo)} (${cost(ask.model, plan.todo.length)})`
-    );
-  if (stray.length)
-    throw strayError(
-      stray,
-      `takes ${numbers(plan.todo)}`,
-      `"motion-render bgm ${work} --new" makes ${TAKES} new takes (${cost(ask.model, TAKES)})`
-    );
+  stopBefore(
+    left,
+    stray,
+    `"motion-render bgm ${work}${fresh ? " --new" : ""}" makes takes ${numbers(plan.todo)} (${cost(ask.model, plan.todo.length)})`,
+    `takes ${numbers(plan.todo)}`,
+    `"motion-render bgm ${work} --new" makes ${TAKES} new takes (${cost(ask.model, TAKES)})`
+  );
   return plan;
 }
 
@@ -412,7 +422,7 @@ function failedLines(
   model: string
 ): string[] {
   const head = `bgm: ${failed.length} of ${TAKES} takes failed (${failed.join("; ")}). Takes ${numbers(takes.map(takeNumber))} are kept`;
-  const billed = "a take that was not blocked may already have been billed.";
+  const billed = "a take not stopped by the safety filters may already have been billed.";
   const blocked = blockedLines(work, ns, false, model);
   if (!blocked.length)
     return [

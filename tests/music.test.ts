@@ -223,8 +223,10 @@ describe("a piece that fails or comes back without usable audio", () => {
     expect(gemini.fetch).toHaveBeenCalledTimes(4);
     expect(existsSync(join(dir, "audio", "bgm.json"))).toBe(false);
   });
+});
 
-  // Google's Lyria pages name only a safety block with no audio as free, so only SAFETY is called so.
+// Google's Lyria pages name only a safety block with no audio as free, so only SAFETY is called so.
+describe("what a request that comes back without audio costs", () => {
   const noAudio = (body: object) => async () => new Response(JSON.stringify(body), { status: 200 });
   it.each([
     ["a blocked prompt", { promptFeedback: { blockReason: "SAFETY" } }],

@@ -324,13 +324,13 @@ describe("the check before asking, with an old file and a .tmp of the same music
       (e: Error) => e.message
     );
     expect(message).toContain("audio/bgm/take2.mp3.tmp");
-    expect(message).toMatch(/audio\/bgm\/take2\.mp3[^.]/);
+    expect(message).toMatch(/audio\/bgm\/take2\.mp3(?!\.tmp)/);
     expect(message).toMatch(/makes takes 2 \(\$0\.10 with lyria-4\)/);
     const fresh = await bgmTakes(dir, loadScript(dir), 120, TIMING, true).catch(
       (e: Error) => e.message
     );
     expect(fresh).toContain("audio/bgm/take2.mp3.tmp");
-    expect(fresh).not.toMatch(/audio\/bgm\/take2\.mp3[^.]/);
+    expect(fresh).not.toMatch(/audio\/bgm\/take2\.mp3(?!\.tmp)/);
     expect(gemini.fetch).not.toHaveBeenCalled();
 
     moveAway(dir, ["take2.mp3", "take2.mp3.tmp"]);
@@ -349,10 +349,10 @@ describe("the check before asking, with an old file and a .tmp of the same music
 
     const message = await bgm(dir, loadScript(dir), 30).catch((e: Error) => e.message);
     expect(message).toContain("audio/bgm.mp3.tmp");
-    expect(message).toMatch(/audio\/bgm\.mp3[^.]/);
+    expect(message).toMatch(/audio\/bgm\.mp3(?!\.tmp)/);
     const fresh = await bgm(dir, loadScript(dir), 30, true).catch((e: Error) => e.message);
     expect(fresh).toContain("audio/bgm.mp3.tmp");
-    expect(fresh).not.toMatch(/audio\/bgm\.mp3[^.]/);
+    expect(fresh).not.toMatch(/audio\/bgm\.mp3(?!\.tmp)/);
     expect(gemini.fetch).not.toHaveBeenCalled();
 
     for (const f of ["bgm.mp3", "bgm.mp3.tmp"])
