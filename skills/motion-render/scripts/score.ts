@@ -3,7 +3,7 @@
 // then played at the film's tempo onto the film's bar grid, and the drum hits of the result are
 // written for the film to animate from.
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { decodeMono, decodeStereo, db, percentile, RATE, SR } from "./signal.ts";
 import { measureTempo } from "./tempo.ts";
@@ -37,6 +37,7 @@ export interface Take {
   beat: number; // s per beat after the lock
   votes: { kick: number[]; change: number[] };
   moved?: number; // beats its bar starts were moved by, to where Beat This! hears the downbeats (downbeat.ts)
+  sha256?: string; // a file in audio/choices: its contents, hashed before it was measured
   bars: TakeBar[];
 }
 
@@ -230,7 +231,7 @@ export function savedTake(work: string, n: number): Take {
 // The bytes of a music file in audio/choices (script.score.file), checked before ffmpeg reads it: a
 // plain file inside the work, with no link on its way there (a link could lead to a take, the
 // rendered score or a file outside the work), starting as its name says it is.
-export function readChoice(work: string, file: string): Buffer {
+function readChoice(work: string, file: string): Buffer {
   const path = join(work, file);
   if (!existsSync(path)) throw new Error(`${file} not found: put the music file there first`);
   if (realpathSync(path) !== join(realpathSync(work), file) || !lstatSync(path).isFile())
@@ -249,9 +250,15 @@ export function readChoice(work: string, file: string): Buffer {
 // asks for "score" again.
 export function scoreSource(work: string, cut: ScoreCut, bpm: number): Record<string, unknown> {
   if ("take" in cut) return { take: cut.take, bars: cut.bars };
-  const sha256 = createHash("sha256").update(readChoice(work, cut.file)).digest("hex");
-  return { file: cut.file, sha256, bpm, bars: cut.bars };
+  return { file: cut.file, sha256: choiceHash(work, cut.file), bpm, bars: cut.bars };
 }
+
+export const choiceHash = (work: string, file: string): string =>
+  createHash("sha256").update(readChoice(work, file)).digest("hex");
+
+const SOURCE = ["take", "file", "sha256", "bpm", "bars"];
+export const sameSource = (a: Record<string, unknown>, b: Record<string, unknown>): boolean =>
+  SOURCE.every((k) => a[k] === b[k]);
 
 export interface Scored {
   wav: string;
@@ -353,7 +360,8 @@ export function scoreCut(script: Script): { bpm: number; cut: ScoreCut } {
 
 // Renders script.score, played from `take` (the take it names, or its file as measured), onto the
 // film's bars: audio/score.wav and audio/hits.json (or into `out`, to try a score without touching
-// the work's own files).
+// the work's own files). audio/score.json, which lets build use them, goes first and comes back
+// only when the music is still what was measured.
 export function renderScore(
   work: string,
   script: Script,
@@ -362,6 +370,8 @@ export function renderScore(
   out = join(work, "audio")
 ): Scored {
   const { bpm, cut } = scoreCut(script);
+  const meta = join(out, "score.json");
+  rmSync(meta, { force: true });
   const bar = 240 / bpm,
     filmBars = Math.ceil(timing.total / bar - 1e-6);
   const notes: string[] = [];
@@ -391,10 +401,13 @@ export function renderScore(
   const rel = lv.map((v) => Math.round(v - loud));
   const hits = detectHits(mono, bpm, 0);
   writeFileSync(join(out, "hits.json"), JSON.stringify({ bpm, bar, hits }));
-  writeFileSync(
-    join(out, "score.json"),
-    JSON.stringify({ ...scoreSource(work, cut, bpm), loud: Math.round(loud * 10) / 10 }, null, 2)
-  );
+  const source =
+    "take" in cut
+      ? { take: cut.take, bars: cut.bars }
+      : { file: cut.file, sha256: take.sha256, bpm, bars: cut.bars };
+  if (!sameSource(source, scoreSource(work, cut, bpm)))
+    throw new Error(`${take.file} changed while it was scored: run "motion-render score" again`);
+  writeFileSync(meta, JSON.stringify({ ...source, loud: Math.round(loud * 10) / 10 }, null, 2));
   return {
     wav,
     loud,

@@ -115,7 +115,7 @@ describe("a score from a file in audio/choices", () => {
     expect(scoreInput(dir, loadScript(dir), -20).gain).toBeGreaterThan(0);
     // the take's bar starts played on this file, as a measurement of other music would: 47 ms late
     const out = tempDir();
-    const wrong = { ...savedTake(dir, 1), file: alt.file };
+    const wrong = { ...savedTake(dir, 1), file: alt.file, sha256: hash(join(dir, alt.file)) };
     renderScore(dir, loadScript(dir), loadTiming(dir), wrong, out);
     expect(offBars(join(out, "score.wav"))).toBeGreaterThan(0.03);
 
@@ -144,6 +144,24 @@ describe("a score from a file in audio/choices", () => {
     expect(made(dir)).toEqual(first);
     expect(kept(dir)).toEqual(before);
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("leaves no score for build when the file changes while it is scored", async () => {
+    const { dir, bars } = work();
+    const alt = { file: "audio/choices/alt.wav", bars: `0-${bars - 1}` };
+    writeWav(drumTrack(BPM, 0.347, LOUD), join(dir, alt.file));
+    score(dir, alt);
+    await runScore(dir);
+    expect(stale(dir)).not.toThrow();
+    // measured as "score" measures it, then other music put under the same name before the end
+    const measured = { ...measureTake(dir, alt.file, 0, BPM), sha256: hash(join(dir, alt.file)) };
+    writeWav(drumTrack(BPM, 0.3, LOUD), join(dir, alt.file));
+    expect(() => renderScore(dir, loadScript(dir), loadTiming(dir), measured)).toThrow(
+      /audio\/choices\/alt\.wav changed while it was scored: run "motion-render score" again/
+    );
+    expect(stale(dir)).toThrow(/no score yet/);
+    await runScore(dir);
+    expect(stale(dir)).not.toThrow();
   });
 
   it("reads only a plain audio file in the work's audio/choices", async () => {

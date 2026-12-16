@@ -6,10 +6,11 @@ import { join, resolve } from "node:path";
 import { bgmTakes } from "./audio.ts";
 import { clock, loadScript, loadTiming, type Script, type Timing } from "./work.ts";
 import {
+  choiceHash,
   filmTable,
   measureTake,
-  readChoice,
   renderScore,
+  sameSource,
   savedTake,
   scoreCut,
   scoreSource,
@@ -182,11 +183,12 @@ export async function runBeatBgm(
 }
 
 // A music file in audio/choices, measured as "bgm" measures a take (its bars moved to where Beat
-// This! hears the downbeats). Its bar table comes first, so "bars" can be written from it.
+// This! hears the downbeats), with the hash of its contents from before. Its bar table comes
+// first, so "bars" can be written from it.
 async function measureChoice(work: string, file: string, bpm: number): Promise<Take> {
-  readChoice(work, file);
+  const sha256 = choiceHash(work, file);
   const { takes, notes } = await checkDownbeats(work, [measureTake(work, file, 0, bpm)], bpm);
-  const take = takes[0]!;
+  const take = { ...takes[0]!, sha256 };
   console.log(`${[takeTable(take, bpm), ...notes.values()].join("\n")}\n`);
   return take;
 }
@@ -222,9 +224,11 @@ export function scoreInput(
   if (!existsSync(meta)) throw new Error(`no score yet: run "motion-render score ${work}"`);
   const raw = readJson(meta);
   const { bpm, cut } = scoreCut(script);
-  const now = scoreSource(work, cut, bpm);
-  const keys = ["take", "file", "sha256", "bpm", "bars"];
-  if (!isRecord(raw) || typeof raw.loud !== "number" || keys.some((k) => raw[k] !== now[k]))
+  if (
+    !isRecord(raw) ||
+    typeof raw.loud !== "number" ||
+    !sameSource(raw, scoreSource(work, cut, bpm))
+  )
     throw new Error(
       `script.json's "score" changed since the score was made: run "motion-render score ${work}"`
     );
