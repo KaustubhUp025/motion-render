@@ -35,7 +35,6 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 
 const {
-  bgm,
   bgmFile,
   bgmLoop,
   encodeArgs,
@@ -48,6 +47,7 @@ const {
   wavSeconds,
 } = await import("../skills/motion-render/scripts/audio.ts");
 const { loadScript } = await import("../skills/motion-render/scripts/work.ts");
+const { bgm } = await import("../skills/motion-render/scripts/music.ts");
 
 const audioResponse = (mimeType: string, data: Buffer) =>
   new Response(
@@ -203,10 +203,10 @@ describe("narrate", () => {
 });
 
 describe("bgm", () => {
-  it("asks for an instrumental a little longer than the film and remembers the file", async () => {
-    const dir = workDir(SCRIPT);
+  it("asks an explicitly named Lyria 3.5 for an instrumental a little longer than the film and remembers the file", async () => {
+    const dir = workDir({ ...SCRIPT, bgmModel: "lyria-3.5" });
     fetchMock.mockImplementation(async () => audioResponse("audio/mpeg", Buffer.from("mp3")));
-    const file = await bgm(dir, loadScript(dir), 60.2);
+    const { made: file } = await bgm(dir, loadScript(dir), 60.2);
 
     expect(file).toBe(join(dir, "audio", "bgm.mp3"));
     expect(String(fetchMock.mock.calls[0]?.[0])).toContain("/lyria-3.5:generateContent");
@@ -219,7 +219,7 @@ describe("bgm", () => {
   it("stores a WAV answer as bgm.wav", async () => {
     const dir = workDir(SCRIPT);
     fetchMock.mockImplementation(async () => audioResponse("audio/wav", wav(1)));
-    expect(await bgm(dir, loadScript(dir), 1)).toBe(join(dir, "audio", "bgm.wav"));
+    expect((await bgm(dir, loadScript(dir), 1)).made).toBe(join(dir, "audio", "bgm.wav"));
   });
 
   it("asks for bgm when there is none yet, and for a new one when bgm.json is broken", () => {

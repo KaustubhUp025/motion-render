@@ -56,6 +56,15 @@ If you get a JSON list of models, the key works. An `error` with `API_KEY_INVALI
 
 New projects start on the free tier. On the free tier, what you send may be used to improve Google's products ([Gemini API Terms](https://ai.google.dev/gemini-api/terms)). To keep your narration scripts out of that, or to raise rate limits, click **Set up billing** on the **Plan & Pricing** or **Settings** page in AI Studio to move the project to the paid tier.
 
+The BGM needs the paid tier: Lyria has no free tier. Each piece is billed per request, whatever its length ([pricing](https://ai.google.dev/gemini-api/docs/pricing)):
+
+| BGM model           | Per piece | Default film (1 piece) | Rich film (4 takes) |
+| ------------------- | --------- | ---------------------- | ------------------- |
+| `lyria-4` (default) | $0.10     | $0.10                  | $0.40               |
+| `lyria-3.5`         | $0.08     | $0.08                  | $0.32               |
+
+These are the costs of new music only. Running `bgm` again for the same direction costs nothing, since the saved music is kept. A take made again after a failure, a piece made with `--new`, narration and sound effects are billed on top. Requests the safety filters block are not billed.
+
 ## If the key leaks
 
 Delete the key on the API keys page and create a new one. Anything still using the deleted key stops working, so replace it with the new key.

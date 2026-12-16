@@ -1,4 +1,4 @@
-// ナレーション（Gemini TTS）と BGM（Lyria）を作り、ffmpeg で 1 本の音声に合成する。
+// ナレーション（Gemini TTS）を作り、Gemini の音声生成を呼び（BGM は music.ts）、ffmpeg で 1 本の音声に合成する。
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { basename, join, dirname } from "node:path";
 import { tmpdir } from "node:os";
@@ -9,9 +9,21 @@ import { limit } from "./limit.ts";
 import { inParallel } from "./inorder.ts";
 import type { Script } from "./work.ts";
 
+// Lyria is served on v1beta only.
 const API = "https://generativelanguage.googleapis.com/v1beta/models";
 export const TIMEOUT_MS = 90_000; // a TTS request once hung for 15 minutes without this
 const RETRIES = 3;
+
+// How a Gemini call is waited on. Speech is cheap and quick, so a request that runs past its time is
+// asked again. A piece of music is billed per request and takes minutes, so one is given 300 s (what
+// Google suggests for a full-length song), and a request that runs past it or that the safety filters
+// block is not asked again: the first may still be billed, the second would be blocked again.
+export interface Call {
+  ms: number;
+  paid: boolean;
+}
+const SPEECH: Call = { ms: TIMEOUT_MS, paid: false };
+export const MUSIC: Call = { ms: 300_000, paid: true };
 // An audio job (mixing a few minutes of sound, measuring a level) takes ffmpeg seconds. One still
 // running after this is stuck, not slow.
 export const FFMPEG_MS = 300_000;
@@ -208,6 +220,9 @@ export function busyWait(body: unknown, retryAfter: string | null, fallback: num
   return Math.min(60_000, Number.isFinite(s) && s >= 0 ? s * 1000 : fallback);
 }
 
+// A failure that asking again would not cure, or that could bill twice: withRetries gives up at once.
+class Final extends Error {}
+
 // Runs `attempt` up to RETRIES times, logging each failure under `label`, and rethrows the last error.
 export async function withRetries<T>(label: string, attempt: () => Promise<T>): Promise<T> {
   let last: unknown;
@@ -217,6 +232,7 @@ export async function withRetries<T>(label: string, attempt: () => Promise<T>): 
     try {
       return await attempt();
     } catch (e) {
+      if (e instanceof Final) throw e;
       last = e;
       if (e instanceof Busy && waits < BUSY_TRIES && waited + e.wait <= BUSY_TOTAL_MS) {
         console.error(`motion-render: ${label} is rate-limited, trying again in ${e.wait / 1000}s`);
@@ -232,31 +248,49 @@ export async function withRetries<T>(label: string, attempt: () => Promise<T>): 
   throw last;
 }
 
-// Picks the first inline audio part out of a generateContent response.
-function audioPart(json: unknown): { mimeType: string; data: string } | null {
+// The first inline audio part of a generateContent response, and its text parts joined: Lyria answers
+// with its song plan as text before, between or after the audio.
+function audioParts(json: unknown): { audio: Audio | null; text: string } {
   const candidates = field(json, "candidates");
   const first: unknown = Array.isArray(candidates) ? candidates[0] : undefined;
   const list = field(field(first, "content"), "parts");
-  if (!Array.isArray(list)) return null;
-  for (const p of list) {
+  let audio: Audio | null = null;
+  const text: string[] = [];
+  for (const p of Array.isArray(list) ? list : []) {
     const inline = field(p, "inlineData");
     const mimeType = field(inline, "mimeType");
     const data = field(inline, "data");
-    if (typeof mimeType === "string" && typeof data === "string") return { mimeType, data };
+    const t = field(p, "text");
+    if (!audio && typeof mimeType === "string" && typeof data === "string")
+      audio = { mimeType, data: Buffer.from(data, "base64") };
+    else if (typeof t === "string" && t.trim()) text.push(t.trim());
   }
-  return null;
+  return { audio, text: text.join("\n\n") };
 }
 
-// Calls Gemini generateContent and returns the first inline audio part.
-async function generateAudio(model: string, body: object): Promise<Audio> {
-  const key = process.env.GEMINI_API_KEY;
-  if (!key) throw new Error("GEMINI_API_KEY is not set (needed for narration and BGM)");
-  return withRetries(model, async () => {
+// Why a response without audio was blocked: a blocked prompt sets promptFeedback.blockReason, a blocked
+// answer the candidate's finishReason. Null when nothing says it was blocked.
+function blockReason(json: unknown): string | null {
+  const feedback = field(json, "promptFeedback");
+  const candidates = field(json, "candidates");
+  const first: unknown = Array.isArray(candidates) ? candidates[0] : undefined;
+  const [reason, message] = [
+    [field(feedback, "blockReason"), field(feedback, "blockReasonMessage")],
+    [field(first, "finishReason"), field(first, "finishMessage")],
+  ].find(([r]) => typeof r === "string" && r !== "STOP") ?? [null, null];
+  if (typeof reason !== "string") return null;
+  return typeof message === "string" && message ? `${reason}: ${message}` : reason;
+}
+
+const timedOut = (e: unknown): boolean => field(e, "name") === "TimeoutError";
+
+async function post(model: string, key: string, body: object, call: Call): Promise<unknown> {
+  try {
     const res = await fetch(`${API}/${model}:generateContent`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": key },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(call.ms),
     });
     const json: unknown = await res.json();
     if (!res.ok) {
@@ -266,9 +300,34 @@ async function generateAudio(model: string, body: object): Promise<Audio> {
         throw new Busy(msg, busyWait(json, res.headers.get("retry-after"), 5_000));
       throw new Error(msg);
     }
-    const part = audioPart(json);
-    if (!part) throw new Error(`${model}: no audio in the response`);
-    return { mimeType: part.mimeType, data: Buffer.from(part.data, "base64") };
+    return json;
+  } catch (e) {
+    if (call.paid && timedOut(e))
+      throw new Final(
+        `${model}: no answer in ${call.ms / 1000}s. Not asked again: the request may still have made and billed the piece`
+      );
+    throw e;
+  }
+}
+
+// Calls Gemini generateContent and returns the first inline audio part, with the text parts beside it.
+export async function generateAudio(
+  model: string,
+  body: object,
+  call: Call = SPEECH
+): Promise<Audio & { text: string }> {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) throw new Error("GEMINI_API_KEY is not set (needed for narration and BGM)");
+  return withRetries(model, async () => {
+    const json = await post(model, key, body, call);
+    const { audio, text } = audioParts(json);
+    if (audio) return { ...audio, text };
+    const blocked = call.paid ? blockReason(json) : null;
+    if (blocked)
+      throw new Final(
+        `${model}: the request was blocked (${blocked}). Blocked requests are not billed; asking the same again would be blocked again, so rewrite the direction`
+      );
+    throw new Error(`${model}: no audio in the response`);
   });
 }
 
@@ -339,57 +398,6 @@ export async function narrate(work: string, script: Script): Promise<void> {
     writeFileSync(wav, toWav(audio));
     writeFileSync(txt, s.narration);
   });
-}
-
-// Writes audio/bgm.<ext> from the script's BGM prompt, asking for a little more than the film's length.
-export async function bgm(work: string, script: Script, seconds: number): Promise<string> {
-  const dir = join(work, "audio");
-  mkdirSync(dir, { recursive: true });
-  const prompt = `${script.bgm}\n\nInstrumental only, no vocals. About ${Math.ceil(seconds) + 10} seconds long. Keep a steady level so it can sit under a voice-over.`;
-  const audio = await generateAudio(script.bgmModel, {
-    contents: [{ parts: [{ text: prompt }] }],
-    generationConfig: { responseModalities: ["AUDIO"] },
-  });
-  const ext = /wav/.test(audio.mimeType) ? "wav" : "mp3";
-  const file = join(dir, `bgm.${ext}`);
-  writeFileSync(file, audio.data);
-  writeFileSync(join(dir, "bgm.json"), JSON.stringify({ file: `bgm.${ext}`, prompt }, null, 2));
-  return file;
-}
-
-// Takes generated at once for a beat-synced film. Lyria answers the same direction with a different
-// piece each time and misses some cues; with four, one usually has every section where it was asked.
-const TAKES = 4;
-
-// Writes audio/bgm/take<n>.<ext> from <work>/score.txt, the music direction Claude writes after the
-// narration has fixed the times. Returns the files, relative to <work>. A take that fails is skipped.
-export async function bgmTakes(work: string, script: Script, bpm: number): Promise<string[]> {
-  const direction = join(work, "score.txt");
-  if (!existsSync(direction))
-    throw new Error(
-      `write ${direction} first: the music direction with the film's times (skills/rich/SKILL.md)`
-    );
-  const prompt = `${readFileSync(direction, "utf8").trim()}\n\nInstrumental only, no vocals. Keep exactly ${bpm} BPM in 4/4 from the first beat to the last.`;
-  mkdirSync(join(work, "audio", "bgm"), { recursive: true });
-  const files: string[] = [];
-  const takes = Array.from({ length: TAKES }, (_, i) => i + 1);
-  await inParallel(takes, TAKES, async (n) => {
-    try {
-      const audio = await generateAudio(script.bgmModel, {
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { responseModalities: ["AUDIO"] },
-      });
-      const file = join("audio", "bgm", `take${n}.${/wav/.test(audio.mimeType) ? "wav" : "mp3"}`);
-      writeFileSync(join(work, file), audio.data);
-      files.push(file);
-    } catch (e) {
-      console.error(`motion-render: take ${n} failed: ${errorMessage(e)}`);
-    }
-  });
-  if (!files.length) throw new Error("Lyria returned no take: run bgm again");
-  files.sort();
-  writeFileSync(join(work, "audio", "bgm.json"), JSON.stringify({ takes: files, prompt }, null, 2));
-  return files;
 }
 
 export function bgmFile(work: string): string {

@@ -64,7 +64,7 @@ Claude Motion を使うのは、利用者が Motion を指定したときと、�
   critique-storyboard.md, critique.md  # 批評役の答え（絵コンテの見直しと、仕上げの見直し）
   score.txt     # Lyria への指示文: 各時刻に画面で何が起き、曲がどうするか（Claude が書く）
   steps.jsonl   # 各コマンドの開始と終了（コマンドが書く。motion-render times で表にする）
-  audio/        # <場面id>.wav、bgm/（候補 take1〜4 と小節表 takes.txt）、score.wav（並べた曲）、
+  audio/        # <場面id>.wav、bgm/（候補 take1〜4、Lyria 4 が返した曲の構成 take<n>.plan.txt、小節表 takes.txt）、score.wav（並べた曲）、
                 # hits.json（曲の一打の一覧）、mix.m4a、sfx/
   film/         # html の映像（kit が用意し、Claude が index.html と scenes/*.html を書く）
 ```
@@ -164,7 +164,12 @@ motion-render narrate <work>
 motion-render bgm <work>
 ```
 
-4 本の候補を同時に作り、それぞれを小節ごとに測った表を出す（1〜2 分。`audio/bgm/takes.txt` にも残る）。
+4 本の候補を同時に作り、それぞれを小節ごとに測った表を出す（数分。1 回で最大 5 分待つ。`audio/bgm/takes.txt` にも残る）。
+既定の `lyria-4` には、score.txt の後に、timing.json から取った山場（`drop` の区間の頭）・止め・最後の一打の時刻と BPM、映像を覆う曲の長さを添える。
+
+候補は 1 本ごとに課金される（`lyria-4` で 1 本 0.10 ドル、4 本で 0.40 ドル）。同じ score.txt と `bpm` で作った候補は作り直さない。
+一部の候補が失敗したら、届いた候補はそのまま残り、表の後に失敗した番号と理由が出る。`motion-render bgm <work>` をもう一度実行すると、欠けた番号だけを作る。
+4 本を新しく作るのは、score.txt か `bpm` を書き直したときと、`--new` を付けたときだけ。`--again` は新しい候補を作らない。
 
 同時に、絵コンテの見直しを裏で始める（html-film.md の「見直し」の 1）。批評役は 3〜5 分で答える。
 
@@ -330,7 +335,7 @@ Lyria は区間を 4・8 小節に丸め、0〜4 小節ずらし、ときに抜�
    `-1`（無音の小節）は最後の一打の後にだけ使う。曲の途中の無音は、演奏の止めより不自然に聞こえる
 4. `motion-render score <work>` の `check:` の行が無くなるまで直す。`the music stops dead N times` が出たら、
    止めを 1 つ残し、ほかの止めの小節を大きさが上がっていく `drums` の小節に替える。どの候補でも山場がそろわないときは、
-   score.txt の山場の言葉を強めて `bgm` をやり直す（2 回まで）
+   score.txt の山場の言葉を強めて `bgm` をやり直す（2 回まで。書き直すたびに新しい候補 4 本を作るので、1 回 0.40 ドルかかる）
 
 利用者が曲を「ださい」などと言ったら、score.txt の作風を書き直して `bgm` から `score`・`build` をやり直す。
 映像の書き直しは要らない（一打の一覧は `score` と `build` が書き直す）。

@@ -1,0 +1,360 @@
+// BGM (Lyria) as the commands ask for it: Lyria 4 by default on v1beta, a model named in script.json
+// kept, music made for the same direction never paid for twice, and a failure that keeps what came back.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { SCRIPT, workDir } from "./helpers.ts";
+import { bgm, bgmTakes, piecePrompt, takesPrompt } from "../skills/motion-render/scripts/music.ts";
+import { narrate } from "../skills/motion-render/scripts/audio.ts";
+import { loadScript, type Timing } from "../skills/motion-render/scripts/work.ts";
+
+type Part = { text: string } | { inlineData: { mimeType: string; data: string } };
+
+const answer = (parts: Part[], extra: object = {}): Response =>
+  new Response(JSON.stringify({ candidates: [{ content: { parts } }], ...extra }), {
+    status: 200,
+  });
+const audio = (bytes: string, mimeType = "audio/mpeg"): Part => ({
+  inlineData: { mimeType, data: Buffer.from(bytes).toString("base64") },
+});
+const song = (bytes: string): Response =>
+  answer([{ text: "[0:00 - 0:08] Intro" }, audio(bytes), { text: "[0:08 - 0:45] Body" }]);
+const blocked = (): Response =>
+  new Response(JSON.stringify({ promptFeedback: { blockReason: "SAFETY" } }), { status: 200 });
+const timeout = (): Promise<Response> =>
+  Promise.reject(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+
+let fetchMock: ReturnType<typeof vi.fn>;
+const sent = (i: number) => {
+  const [url, init] = fetchMock.mock.calls[i] as [string, RequestInit];
+  return { url, body: JSON.parse(String(init.body)) };
+};
+const promptOf = (i: number): string => sent(i).body.contents[0].parts[0].text;
+const read = (dir: string, ...p: string[]): string => readFileSync(join(dir, ...p), "utf8");
+const meta = (dir: string) => JSON.parse(read(dir, "audio", "bgm.json"));
+
+beforeEach(() => {
+  vi.stubEnv("GEMINI_API_KEY", "test-key");
+  fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("the plain film's piece", () => {
+  it("asks Lyria 4 on v1beta by default for an instrumental that ends with a film shorter than 45 s, and waits 300 s for it", async () => {
+    const dir = workDir(SCRIPT);
+    const timeouts = vi.spyOn(AbortSignal, "timeout");
+    fetchMock.mockImplementation(async () => song("mp3"));
+    const { made, lines } = await bgm(dir, loadScript(dir), 30);
+
+    expect(made).toBe(join(dir, "audio", "bgm.mp3"));
+    expect(lines).toEqual([]);
+    const { url, body } = sent(0);
+    expect(url).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/models/lyria-4:generateContent"
+    );
+    expect(body.generationConfig).toEqual({ responseModalities: ["AUDIO", "TEXT"] });
+    expect(body).not.toHaveProperty("systemInstruction");
+    expect(promptOf(0)).toMatch(/^calm synth\n\nInstrumental only, no vocals\. A 45-second piece/);
+    expect(promptOf(0)).toContain("a final chord that lands at 0:27");
+    expect(promptOf(0)).toContain("[0:27 - 0:45] Tail");
+    expect(timeouts).toHaveBeenCalledWith(300_000);
+    // the audio between the song plan's text parts is the file, and the plan is kept beside it
+    expect(read(dir, "audio", "bgm.mp3")).toBe("mp3");
+    expect(read(dir, "audio", "bgm.plan.txt")).toContain("[0:08 - 0:45] Body");
+    expect(meta(dir)).toMatchObject({
+      file: "bgm.mp3",
+      direction: "calm synth",
+      model: "lyria-4",
+      seconds: 30,
+    });
+  });
+
+  it("plans a longer film's ending at its fade, and gives a film longer than 5 minutes a full piece to loop", () => {
+    const two = piecePrompt("x", 120, "lyria-4");
+    expect(two).toContain("A 122-second piece (2:02)");
+    expect(two).toContain("[1:49 - 1:57] Ending: wind down to a final chord that lands at 1:57.");
+    const long = piecePrompt("x", 385, "lyria-4");
+    expect(long).toContain("A 300-second piece (5:00)");
+    expect(long).toContain("[4:52 - 5:00] Ending: a short, clean ending.");
+    expect(long).not.toContain("Tail");
+  });
+
+  it("keeps the music made for the same direction, whatever the film's length, and says how to replace it", async () => {
+    const dir = workDir(SCRIPT);
+    fetchMock.mockImplementation(async () => song("first"));
+    await bgm(dir, loadScript(dir), 30);
+    fetchMock.mockClear();
+
+    const { made, lines } = await bgm(dir, loadScript(dir), 34);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(made).toBe(join(dir, "audio", "bgm.mp3"));
+    expect(lines.join("\n")).toMatch(
+      /kept audio\/bgm\.mp3 .*lyria-4.*planned to end at 0:30, and the film now runs 0:34[\s\S]*--new" replaces it .*\$0\.10 with lyria-4/
+    );
+  });
+
+  it("makes a new piece when the direction changed or --new asks for one, and a failure keeps the old one", async () => {
+    const dir = workDir(SCRIPT);
+    fetchMock.mockImplementation(async () => song("first"));
+    await bgm(dir, loadScript(dir), 30);
+
+    writeFileSync(join(dir, "script.json"), JSON.stringify({ ...SCRIPT, bgm: "warm piano" }));
+    fetchMock.mockImplementation(async () => song("second"));
+    await bgm(dir, loadScript(dir), 30);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(read(dir, "audio", "bgm.mp3")).toBe("second");
+
+    fetchMock.mockImplementation(timeout);
+    fetchMock.mockClear();
+    await expect(bgm(dir, loadScript(dir), 30, true)).rejects.toThrow(
+      /no answer in 300s\. Not asked again.*billed.*\nNothing was saved; audio\/bgm\.mp3 is as it was\. To try again: motion-render bgm .* --new \(\$0\.10 with lyria-4\)/s
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(read(dir, "audio", "bgm.mp3")).toBe("second");
+    expect(meta(dir).direction).toBe("warm piano");
+  });
+
+  it("keeps a piece from before Lyria 4 even when the direction and the default model changed", async () => {
+    const dir = workDir({ ...SCRIPT, bgm: "rewritten direction" });
+    writeFileSync(join(dir, "audio", "bgm.mp3"), "old");
+    const old = { file: "bgm.mp3", prompt: "calm synth\n\nInstrumental only, no vocals. About 71" };
+    writeFileSync(join(dir, "audio", "bgm.json"), JSON.stringify(old));
+
+    const { lines } = await bgm(dir, loadScript(dir), 60);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(read(dir, "audio", "bgm.mp3")).toBe("old");
+    expect(meta(dir)).toEqual(old);
+    expect(lines[0]).toMatch(/made before bgm\.json recorded its direction/);
+  });
+
+  it("keeps a piece made with the model script.json named before, and says the model changed", async () => {
+    const dir = workDir({ ...SCRIPT, bgmModel: "lyria-3.5" });
+    fetchMock.mockImplementation(async () => song("v35"));
+    await bgm(dir, loadScript(dir), 60);
+    writeFileSync(join(dir, "script.json"), JSON.stringify(SCRIPT));
+    fetchMock.mockClear();
+
+    const { lines } = await bgm(dir, loadScript(dir), 60);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(lines[0]).toMatch(/\(lyria-3\.5\).*script\.json now asks for lyria-4/);
+  });
+
+  it("does not ask again for a blocked request, and still retries an answer without audio", async () => {
+    const dir = workDir(SCRIPT);
+    fetchMock.mockImplementation(async () => blocked());
+    await expect(bgm(dir, loadScript(dir), 30)).rejects.toThrow(
+      /blocked \(SAFETY\)\. Blocked requests are not billed.*rewrite the direction/s
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(existsSync(join(dir, "audio", "bgm.json"))).toBe(false);
+
+    fetchMock.mockClear();
+    fetchMock.mockImplementation(async () => answer([{ text: "only a plan" }]));
+    await expect(bgm(dir, loadScript(dir), 30)).rejects.toThrow(/no audio in the response/);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("reads a blocked answer's finish reason too", async () => {
+    const dir = workDir(SCRIPT);
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            candidates: [{ finishReason: "RECITATION", finishMessage: "too close to a song" }],
+          }),
+          { status: 200 }
+        )
+    );
+    await expect(bgm(dir, loadScript(dir), 30)).rejects.toThrow(
+      /blocked \(RECITATION: too close to a song\)/
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+// A beat-synced film at 120 BPM (a bar is 2 s): a drop at 6 s, a stop in the bar before 14 s, the
+// final hit at 20 s.
+const TIMING: Timing = {
+  total: 23,
+  bpm: 120,
+  end: 20,
+  scenes: [
+    { id: "a", name: "a", start: 0, dur: 6, speech: 4, section: "intro" },
+    { id: "b", name: "b", start: 6, dur: 8, speech: 6, section: "drop" },
+    { id: "c", name: "c", start: 14, dur: 9, speech: 5, section: "drop", stop: true },
+  ],
+};
+const BEAT = { ...SCRIPT, bgm: "see score.txt", bpm: 120 };
+
+function beatWork(script: object = BEAT, direction = "Instrumental jazz drum and bass."): string {
+  const dir = workDir(script);
+  writeFileSync(join(dir, "score.txt"), `${direction}\n`);
+  return dir;
+}
+
+describe("the takes of a beat-synced film", () => {
+  it("gives Lyria 4 the film's drops, stop, final hit and tempo as a timed structure", () => {
+    const p = takesPrompt("Direction.", 120, TIMING, "lyria-4");
+    expect(p).toMatch(
+      /^Direction\.\n\nInstrumental only, no vocals\. Keep exactly 120 BPM in 4\/4 from the first beat to the last\.\n\nFixed times in the film \(m:ss\.s; one bar is 2\.00 s\)/
+    );
+    expect(p).toContain("[0:06.0] Drop: the full groove");
+    expect(p).toContain("[0:12.0 - 0:14.0] Stop: the music stops dead for this one bar");
+    expect(p).toContain("[0:14.0] Drop:");
+    expect(p).toContain("[0:20.0] Final hit:");
+    expect(p).toContain("Length: 45 seconds (0:45).");
+    expect(takesPrompt("Direction.", 120, TIMING, "lyria-3.5")).toBe(
+      "Direction.\n\nInstrumental only, no vocals. Keep exactly 120 BPM in 4/4 from the first beat to the last."
+    );
+  });
+
+  it("asks a film longer than 5 minutes for the cues that fit, and a final hit with a bar left to ring", () => {
+    const long: Timing = { ...TIMING, total: 385, end: 380 };
+    const p = takesPrompt("D.", 120, long, "lyria-4");
+    expect(p).toContain("[4:58.0] Final hit:");
+    expect(p).toContain("Length: 300 seconds (5:00).");
+  });
+
+  it("keeps the takes that came back, makes only the missing ones next time, and none after that", async () => {
+    const dir = beatWork();
+    let n = 0;
+    // takes start in order 1-4; 2 is blocked and 4 times out, and neither is asked again
+    fetchMock.mockImplementation(async () => {
+      n++;
+      return n === 2 ? blocked() : n === 4 ? timeout() : song(`take-${n}`);
+    });
+    const first = await bgmTakes(dir, loadScript(dir), 120, TIMING);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(first.made).toEqual(["audio/bgm/take1.mp3", "audio/bgm/take3.mp3"]);
+    expect(first.lines.join("\n")).toMatch(
+      /2 of 4 takes failed \(take 2: .*blocked.*; take 4: .*no answer in 300s.*\)\. Takes 1, 3 are kept\. "motion-render bgm .*" makes only the missing ones \(\$0\.20 with lyria-4\); a take that timed out may already have been billed\./
+    );
+    expect(meta(dir)).toMatchObject({
+      takes: first.made,
+      direction: "Instrumental jazz drum and bass.",
+      bpm: 120,
+      model: "lyria-4",
+    });
+    expect(read(dir, "audio", "bgm", "take1.plan.txt")).toContain("[0:00 - 0:08] Intro");
+
+    fetchMock.mockReset();
+    fetchMock.mockImplementation(async () => song("again"));
+    const second = await bgmTakes(dir, loadScript(dir), 120, TIMING);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(second.made).toHaveLength(4);
+    expect(read(dir, "audio", "bgm", "take1.mp3")).toBe("take-1");
+    expect(read(dir, "audio", "bgm", "take3.mp3")).toBe("take-3");
+    expect(read(dir, "audio", "bgm", "take2.mp3")).toBe("again");
+
+    fetchMock.mockClear();
+    const third = await bgmTakes(dir, loadScript(dir), 120, TIMING);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(third.lines.join("\n")).toMatch(
+      /kept takes 1, 2, 3, 4 .*nothing was generated.*--new" makes 4 new takes \(\$0\.40 with lyria-4\)/
+    );
+  });
+
+  it("makes four new takes when score.txt or bpm changed, or --new asks for them", async () => {
+    const dir = beatWork();
+    fetchMock.mockImplementation(async () => song("t"));
+    await bgmTakes(dir, loadScript(dir), 120, TIMING);
+    writeFileSync(join(dir, "score.txt"), "A new direction.");
+    await bgmTakes(dir, loadScript(dir), 120, TIMING);
+    expect(fetchMock).toHaveBeenCalledTimes(8);
+    await bgmTakes(dir, loadScript(dir), 124, TIMING);
+    expect(fetchMock).toHaveBeenCalledTimes(12);
+    await bgmTakes(dir, loadScript(dir), 124, TIMING, true);
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+  });
+
+  it("does not fill in missing takes with another model than the kept ones were made with", async () => {
+    const dir = beatWork({ ...BEAT, bgmModel: "lyria-3.5" });
+    let n = 0;
+    fetchMock.mockImplementation(async () => (++n <= 2 ? song("t") : blocked()));
+    await bgmTakes(dir, loadScript(dir), 120, TIMING);
+    writeFileSync(join(dir, "script.json"), JSON.stringify(BEAT));
+    fetchMock.mockClear();
+
+    const { made, lines } = await bgmTakes(dir, loadScript(dir), 120, TIMING);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(made).toEqual(["audio/bgm/take1.mp3", "audio/bgm/take2.mp3"]);
+    expect(lines[0]).toMatch(
+      /takes 3, 4 are missing, and the kept takes were made with lyria-3\.5 while script\.json asks for lyria-4: not filled in/
+    );
+  });
+
+  it("keeps takes from before Lyria 4 whatever changed since, and never fills them in", async () => {
+    const dir = beatWork(BEAT, "A rewritten direction.");
+    mkdirSync(join(dir, "audio", "bgm"), { recursive: true });
+    for (const n of [1, 3]) writeFileSync(join(dir, "audio", "bgm", `take${n}.mp3`), `old-${n}`);
+    const old = {
+      takes: ["audio/bgm/take1.mp3", "audio/bgm/take3.mp3"],
+      prompt: "Old.\n\nInstrumental only, no vocals. Keep exactly 118 BPM in 4/4",
+    };
+    writeFileSync(join(dir, "audio", "bgm.json"), JSON.stringify(old));
+
+    const { made, lines } = await bgmTakes(dir, loadScript(dir), 120, TIMING);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(made).toEqual(old.takes);
+    expect(meta(dir)).toEqual(old);
+    expect(read(dir, "audio", "bgm", "take3.mp3")).toBe("old-3");
+    expect(lines.join("\n")).toMatch(/made with an earlier version .*not filled in/);
+  });
+
+  it("names every failure and how to try again when no take came back", async () => {
+    const dir = beatWork();
+    fetchMock.mockImplementation(async () => blocked());
+    await expect(bgmTakes(dir, loadScript(dir), 120, TIMING)).rejects.toThrow(
+      /Lyria returned no take \(take 1: .*SAFETY.*take 4: .*\)\. To try again: motion-render bgm .* \(\$0\.40 with lyria-4\)/s
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe("narration and sound effects keep their own waits", () => {
+  it("retries a narration that timed out or came back without audio, on the 90 s limit", async () => {
+    const dir = workDir(SCRIPT);
+    const timeouts = vi.spyOn(AbortSignal, "timeout");
+    fetchMock.mockImplementation(timeout);
+    await expect(narrate(dir, loadScript(dir))).rejects.toThrow(/timeout/);
+    expect(fetchMock).toHaveBeenCalledTimes(6); // two scenes, 3 attempts each
+    expect(timeouts).toHaveBeenCalledWith(90_000);
+    expect(timeouts).not.toHaveBeenCalledWith(300_000);
+
+    fetchMock.mockClear();
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ candidates: [{ finishReason: "OTHER" }] }), { status: 200 })
+    );
+    await expect(narrate(dir, loadScript(dir))).rejects.toThrow(/no audio in the response/);
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+  });
+});
+
+describe("bgm on the command line", () => {
+  const cli = join(import.meta.dirname, "..", "skills", "motion-render", "scripts", "cli.ts");
+  const run = (args: string[]) =>
+    execFileSync(process.execPath, [cli, ...args], {
+      stdio: "pipe",
+      env: { ...process.env, GEMINI_API_KEY: "" },
+    }).toString();
+
+  it("refuses --again with --new, and keeps a saved piece without an API key", () => {
+    const dir = workDir(SCRIPT);
+    expect(() => run(["bgm", dir, "--again", "--new"])).toThrow(/--again .* or --new, not both/);
+    writeFileSync(join(dir, "timing.json"), JSON.stringify({ total: 30, scenes: [] }));
+    writeFileSync(join(dir, "audio", "bgm.mp3"), "kept");
+    const json = { file: "bgm.mp3", prompt: "p", direction: "calm synth", model: "lyria-4" };
+    writeFileSync(join(dir, "audio", "bgm.json"), JSON.stringify(json));
+    expect(run(["bgm", dir])).toMatch(
+      /^bgm: kept audio\/bgm\.mp3 .*\n.*--new.*\nbgm: .*bgm\.mp3$/m
+    );
+  });
+});

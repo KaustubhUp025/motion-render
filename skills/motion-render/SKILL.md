@@ -62,7 +62,7 @@ argument-hint: "<動画のテーマ。長さ・出力先などの指定があれ
   timing.json   # 場面の秒数（narrate が書く）
   words.json    # 語りの文字ごとの秒（narrate が書く）
   steps.jsonl   # 各コマンドの開始と終了（motion-render times で表にする）
-  audio/        # <場面id>.wav、bgm.mp3、mix.m4a、sfx/
+  audio/        # <場面id>.wav、bgm.mp3、bgm.plan.txt（Lyria 4 が返した曲の構成）、mix.m4a、sfx/
   film/         # html の映像（kit が用意し、Claude が index.html を書く）
 ```
 
@@ -82,7 +82,7 @@ argument-hint: "<動画のテーマ。長さ・出力先などの指定があれ
 - **`bpm`・`section`・`score` は書かない。** これらがあると、コマンドが音ハメの流れ（`/motion-render:rich` の、曲の候補 4 本と並べ替え）で動く
 - `id` は英小文字・数字・`-`。`bgm`・`score`・`mix`・`hits`・`sfx` は使えない
 - `narration` は TTS に読ませる文。英語の固有名詞・略語はカタカナで書く（`GitHub Actions` → `ギットハブアクションズ`）。画面の文字は元の表記のまま
-- 任意: `voice`（既定 `Kore`）・`speed`（既定 1.1）・`bgmVolume`（既定 0.15）・`sfxVolume`・`sfxCredit`（既定 true。効果音の表記を自動で描く）・`lead`・`tail`・`endHold`、場面ごとの `sfx`（下の「効果音」）。既定のままなら書かない
+- 任意: `bgmModel`（既定 `lyria-4`。`lyria-3.5` などを書けばそのモデルで作る）・`voice`（既定 `Kore`）・`speed`（既定 1.1）・`bgmVolume`（既定 0.15）・`sfxVolume`・`sfxCredit`（既定 true。効果音の表記を自動で描く）・`lead`・`tail`・`endHold`、場面ごとの `sfx`（下の「効果音」）。既定のままなら書かない
 
 ## 手順
 
@@ -109,7 +109,10 @@ motion-render bgm <work>
 ```
 
 `kit` で `<work>/film/` にプレーヤー・部品・フォント・GSAP・場面の秒数が置かれる。`bgm` は Bash の `run_in_background` で裏に回す
-（1〜2 分）。`bgm` が失敗したら（`no audio in the response` など）、同じ指示文で 1 回やり直し、それでも失敗したら指示文を書き直す。
+（数分。1 回で最大 5 分待つ）。既定の `lyria-4` には、動画の長さに合わせて曲を閉じる時刻付きの構成を渡す（45 秒より短い動画でも、映像の終わりで最後の和音が鳴る）。
+曲は 1 曲ごとに課金される（`lyria-4` で 0.10 ドル）。`bgm` は、同じ指示文で作った曲が `audio/` にあれば作り直さずに使う。
+`bgm` が失敗したら、表示された理由で分ける。`blocked`（安全フィルタ。課金されない）なら指示文を書き直す。
+`no answer in 300s`（時間切れ。課金されている恐れがある）とそのほか（`no audio in the response` など）は、表示されたコマンドで 1 回だけやり直し、それでも失敗したら指示文を書き直す。
 
 ### 4. 映像を書く
 
@@ -177,6 +180,7 @@ motion-render build <work> [<出力.mp4>]
 - 例の形: `Instrumental <ジャンル>: <楽器と奏法>, around <n> BPM, steady and unobtrusive under a voice-over.`
 
 利用者が曲を「ださい」などと言ったら、`bgm` を書き直して `motion-render bgm` → `motion-render build` をやり直す（映像は直さない）。
+指示文が変われば新しい曲を作る。指示文を変えずに別の演奏が欲しいときだけ `motion-render bgm <work> --new` を使う（どちらも 1 曲分課金される）。
 
 ## 効果音
 
@@ -217,7 +221,8 @@ Claude Motion で作る映像では、タイトルの場面に手で小さく入
 ## ファイル
 
 - `scripts/cli.ts`・`scripts/beatcli.ts`: `motion-render` コマンド（TypeScript。Node 22.18 以上がそのまま実行する）
-- `scripts/audio.ts`: Gemini TTS・Lyria の呼び出し（90 秒の上限と再試行付き）、曲の候補、音声の合成
+- `scripts/audio.ts`: Gemini TTS の呼び出し（90 秒の上限と再試行付き）、音声の合成
+- `scripts/music.ts`: Lyria の呼び出し（300 秒の上限。時間切れと安全フィルタの停止は再試行しない）、同じ指示文の曲の再利用、曲の候補
 - `scripts/score.ts`: 曲の候補を小節ごとに測った表、選んだ小節の並べ替えと書き出し、山場の点検（`score`。`/motion-render:rich` が使う）
 - `scripts/signal.ts`・`scripts/tempo.ts`・`scripts/hits.ts`: 音の読み込み、テンポと小節の頭、16 分音符ごとの打音の検出
 - `scripts/sync.ts`: 語り・山場・一打の同期を、MP4 か、必要なコマだけを描いて測る（`sync`・`preview`）

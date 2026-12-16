@@ -1,0 +1,303 @@
+// BGM（Lyria）を作る。通常版は 1 曲、音ハメの動画は候補 4 本。曲は 1 回ごとに課金されるので、同じ依頼で
+// 作った曲は作り直さず、失敗した候補だけを次の実行で作る。作り直すのは指示文が変わったときと --new のときだけ。
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { generateAudio, MUSIC } from "./audio.ts";
+import { inParallel } from "./inorder.ts";
+import { errorMessage, isRecord, readJson, type Json } from "./json.ts";
+import type { Script, Timing } from "./work.ts";
+
+// The default model. It follows a timed song structure, and its pieces run from about 45 s to 5 min.
+const LYRIA_4 = { id: "lyria-4", min: 45, max: 300 };
+// USD per piece on the paid tier (ai.google.dev/gemini-api/docs/pricing, December 2026).
+const PRICE: Record<string, number> = { "lyria-4": 0.1, "lyria-3.5": 0.08 };
+// Takes generated at once for a beat-synced film. Lyria answers the same direction with a different
+// piece each time and misses some cues; with four, one usually has every section where it was asked.
+const TAKES = 4;
+const ALL_TAKES = Array.from({ length: TAKES }, (_, i) => i + 1);
+const END_FADE = 3; // s: the mix fades a BGM out over the film's last 3 s (audio.ts)
+
+function cost(model: string, pieces: number): string {
+  const price = PRICE[model];
+  return price === undefined
+    ? `${pieces} paid request${pieces === 1 ? "" : "s"} to ${model}`
+    : `$${(price * pieces).toFixed(2)} with ${model}`;
+}
+
+// m:ss, or m:ss.s with tenths.
+function mmss(t: number, tenths = false): string {
+  const s = tenths ? Math.round(t * 10) / 10 : Math.round(t);
+  const sec = s - 60 * Math.floor(s / 60);
+  return `${Math.floor(s / 60)}:${(tenths ? sec.toFixed(1) : String(sec)).padStart(tenths ? 4 : 2, "0")}`;
+}
+
+const clamp = (n: number): number => Math.min(LYRIA_4.max, Math.max(LYRIA_4.min, n));
+
+// The prompt for a plain film's one piece. Lyria 4 gets a timed structure whose final chord lands as
+// the film fades out, even when the film is shorter than the 45 s it makes at least; a film longer
+// than one piece loops it (audio.ts), so its piece only ends cleanly. Any other model gets the prompt
+// it always got.
+export function piecePrompt(direction: string, seconds: number, model: string): string {
+  if (model !== LYRIA_4.id)
+    return `${direction}\n\nInstrumental only, no vocals. About ${Math.ceil(seconds) + 10} seconds long. Keep a steady level so it can sit under a voice-over.`;
+  const film = Math.ceil(seconds);
+  const len = clamp(film + 2);
+  const intro = Math.max(1, Math.round(Math.min(8, film * 0.15)));
+  const lines = [`[0:00 - ${mmss(intro)}] Intro: ease in softly.`];
+  const body = (end: number) =>
+    end > intro &&
+    lines.push(
+      `[${mmss(intro)} - ${mmss(end)}] Body: the main groove at a steady level under the narration.`
+    );
+  if (film + 2 > LYRIA_4.max) {
+    body(len - 8);
+    lines.push(`[${mmss(len - 8)} - ${mmss(len)}] Ending: a short, clean ending.`);
+  } else {
+    const land = Math.max(intro + 1, film - END_FADE);
+    const wind = Math.max(intro, land - Math.round(Math.min(8, film * 0.2)));
+    body(wind);
+    lines.push(
+      `[${mmss(wind)} - ${mmss(land)}] Ending: wind down to a final chord that lands at ${mmss(land)}.`,
+      `[${mmss(land)} - ${mmss(len)}] Tail: let that last chord ring out and fade to silence.`
+    );
+  }
+  return `${direction}\n\nInstrumental only, no vocals. A ${len}-second piece (${mmss(len)}) that sits under a voice-over: a steady, moderate level, no sudden swells or drops.\n${lines.join("\n")}`;
+}
+
+// The prompt for a beat-synced film's takes: Claude's direction (score.txt) and the tempo. Lyria 4
+// also gets the film's fixed times from timing.json, on its bar lines: each drop, each stop (the
+// silent bar before its scene) and the final hit, and a length that covers the film, so the takes
+// need fewer joins. A film longer than one piece gets the cues that fit and its final hit on the
+// last bar line that leaves a bar to ring out.
+export function takesPrompt(direction: string, bpm: number, timing: Timing, model: string): string {
+  const base = `${direction}\n\nInstrumental only, no vocals. Keep exactly ${bpm} BPM in 4/4 from the first beat to the last.`;
+  if (model !== LYRIA_4.id) return base;
+  const bar = 240 / bpm;
+  const len = clamp(Math.ceil(timing.total + bar));
+  const hit = Math.min(timing.end ?? timing.total, Math.floor((len - bar) / bar + 1e-6) * bar);
+  const t = (s: number) => mmss(s, true);
+  const cues = timing.scenes.flatMap((s) =>
+    [
+      s.stop &&
+        `[${t(s.start - bar)} - ${t(s.start)}] Stop: the music stops dead for this one bar and comes back in on the first beat at ${t(s.start)}.`,
+      s.section === "drop" &&
+        `[${t(s.start)}] Drop: the full groove and every element land together on the first beat.`,
+    ].filter((c): c is string => !!c && s.start < hit)
+  );
+  return [
+    base,
+    "",
+    `Fixed times in the film (m:ss.s; one bar is ${bar.toFixed(2)} s), each on a bar line:`,
+    ...cues,
+    `[${t(hit)}] Final hit: one accented hit on the first beat, then the music falls quiet.`,
+    `[${t(hit)} - ${mmss(len)}] Ring-out: only the decay of that hit, nothing new.`,
+    `Length: ${len} seconds (${mmss(len)}).`,
+  ].join("\n");
+}
+
+const musicBody = (model: string, prompt: string): object => ({
+  contents: [{ parts: [{ text: prompt }] }],
+  // Lyria 4 answers with its song plan as text beside the audio, as Google's own request asks for.
+  generationConfig: { responseModalities: model === LYRIA_4.id ? ["AUDIO", "TEXT"] : ["AUDIO"] },
+});
+
+const extOf = (mimeType: string): string => (/wav/.test(mimeType) ? "wav" : "mp3");
+
+// What audio/bgm.json says about the music it lists. `direction` is what Claude wrote (script.json's
+// "bgm", or score.txt). A bgm.json from before Lyria 4 has none of these: its music is always kept.
+interface Saved {
+  direction?: string;
+  bpm?: number;
+  model?: string;
+}
+
+function readMeta(work: string): Json | null {
+  const file = join(work, "audio", "bgm.json");
+  if (!existsSync(file)) return null;
+  try {
+    const v = readJson(file);
+    return isRecord(v) ? v : null;
+  } catch {
+    return null; // not JSON: nothing in it can be kept
+  }
+}
+
+function saved(m: Json): Saved {
+  const { direction, bpm, model } = m;
+  return {
+    ...(typeof direction === "string" ? { direction } : {}),
+    ...(typeof bpm === "number" ? { bpm } : {}),
+    ...(typeof model === "string" ? { model } : {}),
+  };
+}
+
+function savedPiece(work: string): (Saved & { file: string; seconds?: number }) | null {
+  const m = readMeta(work);
+  const file = m?.file;
+  if (!m || typeof file !== "string" || !existsSync(join(work, "audio", file))) return null;
+  return { file, ...saved(m), ...(typeof m.seconds === "number" ? { seconds: m.seconds } : {}) };
+}
+
+function savedTakes(work: string): (Saved & { takes: string[] }) | null {
+  const m = readMeta(work);
+  if (!m || !Array.isArray(m.takes)) return null;
+  const takes = m.takes.filter(
+    (f: unknown): f is string => typeof f === "string" && existsSync(join(work, f))
+  );
+  return { takes, ...saved(m) };
+}
+
+const takeNumber = (file: string): number => Number(/take(\d+)\./.exec(file)?.[1] ?? 0);
+const numbers = (ns: number[]): string => ns.join(", ");
+
+// A piece or the takes, and the lines to show about them: what was kept, what failed, what to run.
+export interface Made<T> {
+  made: T;
+  lines: string[];
+}
+
+function keptPieceLines(
+  work: string,
+  kept: Saved & { file: string; seconds?: number },
+  script: Script,
+  seconds: number
+): string[] {
+  const model = script.bgmModel;
+  const notes = [
+    kept.direction === undefined &&
+      `it was made before bgm.json recorded its direction, so it is kept whatever "bgm" says now`,
+    kept.model !== undefined && kept.model !== model && `script.json now asks for ${model}`,
+    kept.model === LYRIA_4.id &&
+      kept.seconds !== undefined &&
+      Math.abs(kept.seconds - seconds) >= 1 &&
+      `it was planned to end at ${mmss(kept.seconds)}, and the film now runs ${mmss(seconds)}`,
+  ].filter((n): n is string => !!n);
+  return [
+    `bgm: kept audio/${kept.file} from the last run${kept.model ? ` (${kept.model})` : ""}; nothing was generated${notes.length ? `: ${notes.join("; ")}` : ""}.`,
+    `"motion-render bgm ${work} --new" replaces it with a new piece (${cost(model, 1)}).`,
+  ];
+}
+
+// Writes audio/bgm.<ext> from script.json's "bgm", unless the piece there was made for the same
+// direction (or before bgm.json recorded one). `fresh` (--new) makes a new one anyway. A request
+// that fails saves nothing and leaves the kept piece as it was.
+export async function bgm(
+  work: string,
+  script: Script,
+  seconds: number,
+  fresh = false
+): Promise<Made<string>> {
+  const dir = join(work, "audio");
+  const kept = savedPiece(work);
+  const model = script.bgmModel;
+  if (kept && !fresh && (kept.direction === undefined || kept.direction === script.bgm))
+    return { made: join(dir, kept.file), lines: keptPieceLines(work, kept, script, seconds) };
+  if (kept && !fresh)
+    console.error(`bgm: "bgm" in script.json changed since the last piece: making a new one`);
+  mkdirSync(dir, { recursive: true });
+  const prompt = piecePrompt(script.bgm, seconds, model);
+  console.error(`bgm: asking ${model} for one piece (${cost(model, 1)})`);
+  let audio;
+  try {
+    audio = await generateAudio(model, musicBody(model, prompt), MUSIC);
+  } catch (e) {
+    throw new Error(
+      `${errorMessage(e)}\nNothing was saved${kept ? `; audio/${kept.file} is as it was` : ""}. To try again: motion-render bgm ${work}${fresh ? " --new" : ""} (${cost(model, 1)})`
+    );
+  }
+  const file = `bgm.${extOf(audio.mimeType)}`;
+  writeFileSync(join(dir, file), audio.data);
+  if (audio.text) writeFileSync(join(dir, "bgm.plan.txt"), `${audio.text}\n`);
+  const meta = {
+    file,
+    prompt,
+    direction: script.bgm,
+    model,
+    seconds: Math.round(seconds * 10) / 10,
+  };
+  writeFileSync(join(dir, "bgm.json"), JSON.stringify(meta, null, 2));
+  return { made: join(dir, file), lines: [] };
+}
+
+// Which takes to keep and which to make. Takes made for the same direction and tempo are kept (all of
+// them when bgm.json is from before Lyria 4), and only the missing ones are made, with the model the
+// kept ones were made with. `fresh` (--new) keeps none.
+function takePlan(
+  work: string,
+  direction: string,
+  bpm: number,
+  model: string,
+  fresh: boolean
+): { takes: string[]; todo: number[]; lines: string[] } {
+  const last = savedTakes(work);
+  if (!last || fresh || !last.takes.length) return { takes: [], todo: ALL_TAKES, lines: [] };
+  if (last.direction !== undefined && (last.direction !== direction || last.bpm !== bpm)) {
+    console.error(`bgm: score.txt or "bpm" changed since the last takes: making ${TAKES} new ones`);
+    return { takes: [], todo: ALL_TAKES, lines: [] };
+  }
+  const takes = [...last.takes];
+  const missing = ALL_TAKES.filter((n) => !takes.some((f) => takeNumber(f) === n));
+  if (missing.length && last.model === model) return { takes, todo: missing, lines: [] };
+  const lines = missing.length
+    ? [
+        `bgm: takes ${numbers(missing)} are missing, and the kept takes were made with ${last.model ?? "an earlier version"} while script.json asks for ${model}: not filled in.`,
+      ]
+    : [];
+  lines.push(
+    `bgm: kept takes ${numbers(takes.map(takeNumber))} from the last run; nothing was generated. "motion-render bgm ${work} --new" makes ${TAKES} new takes (${cost(model, TAKES)}).`
+  );
+  return { takes, todo: [], lines };
+}
+
+// Writes audio/bgm/take<n>.<ext> from <work>/score.txt, the music direction Claude writes after the
+// narration has fixed the times, and returns the takes, relative to <work> (takePlan says which are
+// kept). A take that fails is left out and named, and bgm.json is written after each take that comes
+// back, so a stop part way keeps them.
+export async function bgmTakes(
+  work: string,
+  script: Script,
+  bpm: number,
+  timing: Timing,
+  fresh = false
+): Promise<Made<string[]>> {
+  const score = join(work, "score.txt");
+  if (!existsSync(score))
+    throw new Error(
+      `write ${score} first: the music direction with the film's times (skills/rich/SKILL.md)`
+    );
+  const direction = readFileSync(score, "utf8").trim();
+  const model = script.bgmModel;
+  const { takes, todo, lines } = takePlan(work, direction, bpm, model, fresh);
+  const prompt = takesPrompt(direction, bpm, timing, model);
+  const failed: string[] = [];
+  if (todo.length) {
+    console.error(`bgm: asking ${model} for takes ${numbers(todo)} (${cost(model, todo.length)})`);
+    mkdirSync(join(work, "audio", "bgm"), { recursive: true });
+  }
+  await inParallel(todo, TAKES, async (n) => {
+    try {
+      const audio = await generateAudio(model, musicBody(model, prompt), MUSIC);
+      const file = join("audio", "bgm", `take${n}.${extOf(audio.mimeType)}`);
+      writeFileSync(join(work, file), audio.data);
+      if (audio.text)
+        writeFileSync(join(work, "audio", "bgm", `take${n}.plan.txt`), `${audio.text}\n`);
+      takes.push(file);
+      takes.sort();
+      const meta = { takes, prompt, direction, bpm, model };
+      writeFileSync(join(work, "audio", "bgm.json"), JSON.stringify(meta, null, 2));
+    } catch (e) {
+      failed.push(`take ${n}: ${errorMessage(e)}`);
+      console.error(`motion-render: take ${n} failed: ${errorMessage(e)}`);
+    }
+  });
+  failed.sort(); // "take <n>: ...", in the order of the takes
+  if (!takes.length)
+    throw new Error(
+      `Lyria returned no take (${failed.join("; ")}). To try again: motion-render bgm ${work}${fresh ? " --new" : ""} (${cost(model, TAKES)})`
+    );
+  if (failed.length)
+    lines.push(
+      `bgm: ${failed.length} of ${TAKES} takes failed (${failed.join("; ")}). Takes ${numbers(takes.map(takeNumber))} are kept. "motion-render bgm ${work}" makes only the missing ones (${cost(model, failed.length)}); a take that timed out may already have been billed.`
+    );
+  return { made: takes, lines };
+}
