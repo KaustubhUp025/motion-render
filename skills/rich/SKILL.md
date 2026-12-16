@@ -335,6 +335,15 @@ Lyria は区間を 4・8 小節に丸め、0〜4 小節ずらし、ときに抜�
 利用者が曲を「ださい」などと言ったら、score.txt の作風を書き直して `bgm` から `score`・`build` をやり直す。
 映像の書き直しは要らない（一打の一覧は `score` と `build` が書き直す）。
 
+1 つの作品では、`score`・`preview`・`build`・`sync` を同時に 1 つしか実行できない。2 つ目は
+`"motion-render <コマンド>" (pid N) is using the score of …` で止まるので、先のコマンドが終わってから実行し直す。
+この排他は `audio/score.lock` で行う。強制終了したコマンドはこのファイルを残す。そのコマンドがもう動いていないことを確かめてから消す。
+
+`bpm` を変えたり外したりすると、`script.json`・`timing.json`・`audio/hits.json`（と、記録があれば `audio/score.json`）の速さが食い違う。
+そのまま進めると、`preview`・`build`・`sync` は古い一打を使わず、`the film's tempo differs` で止まる。
+その行の案内のとおり、`narrate`（場面を新しい速さで並べ直す）と `score` をやり直す。
+`bpm` を外して拍の無い動画に戻したときは `score` は要らない。`narrate` をやり直せば、残った一打は使われない。
+
 ### 手元の曲に差し替える
 
 利用者が手元の曲（mp3 か wav）で試したいと言ったときに使う。映像・語り・候補は残し、曲だけを替える。
@@ -355,7 +364,7 @@ Lyria は区間を 4・8 小節に丸め、0〜4 小節ずらし、ときに抜�
    検査は 1 拍目の一打と音量だけを見るので、1 発のはずの一打が 2 発でも通る。聴いていなければ、聴いていないと報告する
 6. 同期を確かめる。`preview` で `sync: ok` を見てから `build` し、`audio:` の行（MP4 の中の曲のずれ）を見る
 
-`score` の後に、曲のファイル名・ファイルの中身・`bars`・`bpm` のどれかが変わるか、`take` と `file` を切り替えると、
+`score` の後に、曲のファイル名・ファイルの中身・`bars` のどれかが変わるか、`take` と `file` を切り替えると、
 `preview`・`build`・`sync` は前の曲の一打を使わず、`script.json's "score" changed since the score was made` で止まる。
 `score` をやり直す。`score` は曲を 1 回だけ読み、測るのも並べるのもその中身から行う。
 

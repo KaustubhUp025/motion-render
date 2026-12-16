@@ -21,7 +21,8 @@ import { draftScores, type Draft } from "./draft.ts";
 import { measureSync, measureSyncPictures, type SyncResult } from "./sync.ts";
 import type { Film } from "./render.ts";
 import { writeKitTiming } from "./kit.ts";
-import { errorMessage, isRecord, readJson } from "./json.ts";
+import { withScoreLock } from "./lock.ts";
+import { errorMessage, field, isRecord, readJson } from "./json.ts";
 import { beatsToMove, checkTakes, downbeatLine, movedLine } from "./downbeat.ts";
 import type { Hit } from "./hits.ts";
 import { voiceInStops } from "./words.ts";
@@ -193,7 +194,11 @@ async function measureChoice(work: string, file: string, bpm: number, dir: strin
   return take;
 }
 
-export async function runScore(work: string): Promise<void> {
+// "score" writes the score files one after another: one run at a time (lock.ts).
+export const runScore = (work: string): Promise<void> =>
+  withScoreLock(work, "score", () => score(work));
+
+async function score(work: string): Promise<void> {
   const script = loadScript(work),
     timing = loadTiming(work);
   if (!script.bpm || !timing.bpm)
@@ -228,6 +233,7 @@ function scoredLoud(work: string, script: Script): number {
   const meta = join(work, "audio", "score.json");
   if (!existsSync(meta)) throw new Error(`no score yet: run "motion-render score ${work}"`);
   const raw = readJson(meta);
+  checkTempo(work, script, field(raw, "bpm"));
   const { bpm, cut } = scoreCut(script);
   if (
     !isRecord(raw) ||
@@ -240,10 +246,30 @@ function scoredLoud(work: string, script: Script): number {
   return raw.loud;
 }
 
-// Before the film is drawn from audio/hits.json: there are none before the first "score", and after
-// it they are used only while scoredLoud passes.
+// The hits are of the film's tempo: script.json's "bpm", the one timing.json laid the scenes out at,
+// the hits' own and audio/score.json's, when it records one (a take's does not). A script.json
+// without "bpm" next to the timing and hits of its old tempo would otherwise pass.
+function checkTempo(work: string, script: Script, recorded: unknown): void {
+  const timing = loadTiming(work).bpm,
+    hits = field(readJson(join(work, "audio", "hits.json")), "bpm");
+  const all = [script.bpm, timing, hits, ...(recorded === undefined ? [] : [recorded])];
+  if (script.bpm && all.every((b) => b === script.bpm)) return;
+  const show = (b: unknown): string => (typeof b === "number" ? String(b) : "none");
+  const fix =
+    script.bpm === timing
+      ? `run "motion-render score ${work}"`
+      : `run "motion-render narrate ${work}" to lay the scenes out at script.json's tempo, then "motion-render score ${work}"`;
+  const record = recorded === undefined ? "" : `, audio/score.json ${show(recorded)}`;
+  throw new Error(
+    `the film's tempo differs: script.json ${show(script.bpm)}, timing.json ${show(timing)}, audio/hits.json ${show(hits)}${record}: ${fix}`
+  );
+}
+
+// Before the film is drawn from audio/hits.json: there are none before the first "score", a film
+// without a beat does not use them (kit.ts leaves them out), and the rest only while scoredLoud passes.
 export function checkHits(work: string, script: Script): void {
-  if (script.bpm && existsSync(join(work, "audio", "hits.json"))) scoredLoud(work, script);
+  if (!existsSync(join(work, "audio", "hits.json"))) return;
+  if (script.bpm || loadTiming(work).bpm) scoredLoud(work, script);
 }
 
 // The rendered score for the mix, at the level script.scoreLevel asks for against the narration.
@@ -344,7 +370,9 @@ export async function syncPreview(
   );
 }
 
-export async function runSync(work: string, mp4: string): Promise<void> {
-  const problems = await syncReport(work, loadScript(work), loadTiming(work), mp4);
-  if (problems.length) throw new Error(`${problems.length} sync problems in ${mp4}`);
+export function runSync(work: string, mp4: string): Promise<void> {
+  return withScoreLock(work, "sync", async () => {
+    const problems = await syncReport(work, loadScript(work), loadTiming(work), mp4);
+    if (problems.length) throw new Error(`${problems.length} sync problems in ${mp4}`);
+  });
 }

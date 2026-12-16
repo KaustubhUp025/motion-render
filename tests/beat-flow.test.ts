@@ -475,7 +475,10 @@ describe("takes, scoring, mixing and measuring a beat-synced work", () => {
     );
     writeFileSync(join(beat, "audio", "score.json"), JSON.stringify({ ...cut, loud: -10 }));
     await expect(runSync(beat, mp4)).rejects.toThrow(/sync problems/);
-    writeFileSync(join(beat, "audio", "hits.json"), JSON.stringify({ hits: [{ t: "x" }] }));
+    writeFileSync(
+      join(beat, "audio", "hits.json"),
+      JSON.stringify({ bpm: 120, hits: [{ t: "x" }] })
+    );
     await expect(runSync(beat, mp4)).rejects.toThrow(/malformed/);
   });
 });

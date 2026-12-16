@@ -34,7 +34,8 @@ function fontCss(file: string, out: string): string {
 }
 
 // Rewrites kit/timing.js from timing.json, and the drum hits of the rendered score
-// (audio/hits.json) when there is one. build runs this too, so the film always uses the scene times
+// (audio/hits.json) when there is one and the film has a beat: a film laid out again without "bpm"
+// is not moved by the hits it had. build runs this too, so the film always uses the scene times
 // of the current narration and the hits of the current score.
 export function writeKitTiming(work: string): void {
   const { total, scenes, bpm, end } = loadTiming(work);
@@ -52,7 +53,8 @@ export function writeKitTiming(work: string): void {
     ...(sfxCreditFor(work) ? { sfxCredit: true } : {}),
   };
   const hitsFile = join(work, "audio", "hits.json");
-  const hits = existsSync(hitsFile) ? JSON.stringify(readJson(hitsFile)) : "null";
+  const hits =
+    bpm !== undefined && existsSync(hitsFile) ? JSON.stringify(readJson(hitsFile)) : "null";
   writeFileSync(
     join(work, "film", "kit", "timing.js"),
     `window.__timing = ${JSON.stringify(data)};\nwindow.__hits = ${hits};\nwindow.__words = ${wordsFor(work)};\n`

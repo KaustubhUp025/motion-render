@@ -174,7 +174,7 @@ describe("a score from a file in audio/choices", () => {
     score(dir, { ...alt, bars: `1-${bars}` });
     expect(stale(dir)).toThrow(/changed since the score was made/);
     score(dir, alt, BPM + 1);
-    expect(stale(dir)).toThrow(/changed since the score was made/);
+    expect(stale(dir)).toThrow(/tempo differs: script\.json 121, timing\.json 120/);
 
     // naming the take again: refused until "score", then the same score, hits and kit as before
     score(dir, take);
