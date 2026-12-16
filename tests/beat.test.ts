@@ -12,8 +12,10 @@ import {
   measureTake,
   parseBars,
   renderScore,
+  savedTake,
   takeTable,
   writeWav,
+  type Take,
 } from "../skills/motion-render/scripts/score.ts";
 import { loadScript, type Timing } from "../skills/motion-render/scripts/work.ts";
 import { drumTrack, tempDir } from "./helpers.ts";
@@ -108,7 +110,7 @@ describe("takes", () => {
   });
 });
 
-function scoredWork(bars: string): { work: string; timing: Timing } {
+function scoredWork(bars: string): { work: string; timing: Timing; take: Take } {
   const work = takeDir();
   const take = measureTake(work, "audio/bgm/take1.wav", 1, BPM);
   writeFileSync(join(work, "audio", "bgm", "takes.json"), JSON.stringify([take]));
@@ -132,13 +134,13 @@ function scoredWork(bars: string): { work: string; timing: Timing } {
       { id: "drop", name: "drop", start: 10, dur: 10, speech: 2, section: "drop" },
     ],
   };
-  return { work, timing };
+  return { work, timing, take };
 }
 
 describe("score", () => {
   it("plays the chosen bars on the film's bars and writes their hits", () => {
-    const { work, timing } = scoredWork("0-3,8,10-13,9");
-    const s = renderScore(work, loadScript(work), timing);
+    const { work, timing, take } = scoredWork("0-3,8,10-13,9");
+    const s = renderScore(work, loadScript(work), timing, take);
     expect(s.notes).toEqual([]);
     const hits = JSON.parse(readFileSync(join(work, "audio", "hits.json"), "utf8"));
     expect(hits.bpm).toBe(BPM);
@@ -164,8 +166,8 @@ describe("score", () => {
   });
 
   it("says when a drop does not slam in and the bar list does not fit the film", () => {
-    const { work, timing } = scoredWork("0-3,4,0");
-    const s = renderScore(work, loadScript(work), timing);
+    const { work, timing, take } = scoredWork("0-3,4,0");
+    const s = renderScore(work, loadScript(work), timing, take);
     expect(s.notes.join("\n")).toMatch(/score.bars has 6 bars, the film 10/);
     expect(s.notes.join("\n")).toMatch(/bar 5 \(drop, drop\): the music should slam in/);
     expect(s.notes.join("\n")).toMatch(/bar 9 \(final hit\)/);
@@ -173,8 +175,8 @@ describe("score", () => {
 
   it("says when the music stops dead more than once", () => {
     // full bars with a silent bar before the drop (bar 4) and another at bar 7
-    const { work, timing } = scoredWork("9-12,8,9-10,8,9,-1");
-    const s = renderScore(work, loadScript(work), timing);
+    const { work, timing, take } = scoredWork("9-12,8,9-10,8,9,-1");
+    const s = renderScore(work, loadScript(work), timing, take);
     expect(s.notes.join("\n")).toMatch(
       /the music stops dead 2 times \(bar 4 at 0:08\.00, bar 7 at 0:14\.00\): keep one stop per film/
     );
@@ -186,19 +188,18 @@ describe("score", () => {
     const once = renderScore(
       work,
       { ...loadScript(work), score: { take: 1, bars: "9-12,8,9-13" } },
-      timing
+      timing,
+      take
     );
     expect(once.notes.join("\n")).not.toMatch(/stops dead/);
   });
 
   it("needs bpm, a score and measured takes", () => {
-    const { work, timing } = scoredWork("0-9");
+    const { work, timing, take } = scoredWork("0-9");
     const script = loadScript(work);
-    expect(() => renderScore(work, { ...script, score: { take: 2, bars: "0" } }, timing)).toThrow(
-      /take 2/
-    );
+    expect(() => savedTake(work, 2)).toThrow(/take 2 is not in audio\/bgm\/takes\.json/);
     const { score: _drop, ...rest } = script;
-    expect(() => renderScore(work, rest, timing)).toThrow(/needs "bpm" and "score"/);
+    expect(() => renderScore(work, rest, timing, take)).toThrow(/needs "bpm" and "score"/);
     expect(() => loadTakes(tempDir())).toThrow(/no takes yet/);
   });
 });

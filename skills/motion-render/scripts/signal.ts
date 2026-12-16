@@ -6,8 +6,17 @@ const HOP = 24; // samples per envelope frame
 export const FPS = SR / HOP; // envelope frames per second: one per millisecond
 export const RATE = 44100; // rate of the rendered score
 
-function pcm(args: string[]): Float32Array {
-  const b = ffmpegSync(["-v", "error", ...args, "-f", "f32le", "-"], "decode", {
+// ffmpeg's input for a local file. An .mp3 or .wav is read as that format: ffmpeg would otherwise
+// go by its contents, and a playlist named like a song (a user's music in audio/choices) could
+// make it open other files or URLs. No protocol but file, for the same reason.
+export function localInput(file: string): string[] {
+  const format = /\.(mp3|wav)$/i.exec(file)?.[1]?.toLowerCase();
+  return ["-protocol_whitelist", "file", ...(format ? ["-f", format] : []), "-i", file];
+}
+
+function pcm(file: string, args: string[]): Float32Array {
+  const input = localInput(file);
+  const b = ffmpegSync(["-v", "error", ...input, ...args, "-f", "f32le", "-"], "decode", {
     maxBuffer: 2 ** 31 - 1,
   });
   return new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + (b.byteLength & ~3)));
@@ -15,12 +24,12 @@ function pcm(args: string[]): Float32Array {
 
 // Mono at the analysis rate, after an optional ffmpeg audio filter (the tempo lock).
 export function decodeMono(file: string, filter = "anull"): Float32Array {
-  return pcm(["-i", file, "-vn", "-af", filter, "-ac", "1", "-ar", String(SR)]);
+  return pcm(file, ["-vn", "-af", filter, "-ac", "1", "-ar", String(SR)]);
 }
 
 // Interleaved stereo at the render rate, after an optional ffmpeg audio filter.
 export function decodeStereo(file: string, filter = "anull"): Float32Array {
-  return pcm(["-i", file, "-vn", "-af", filter, "-ac", "2", "-ar", String(RATE)]);
+  return pcm(file, ["-vn", "-af", filter, "-ac", "2", "-ar", String(RATE)]);
 }
 
 export type Pass = "lp" | "hp";

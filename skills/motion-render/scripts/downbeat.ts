@@ -23,6 +23,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { ffmpegSync } from "./audio.ts";
 import { isRecord } from "./json.ts";
+import { localInput } from "./signal.ts";
 
 const MODEL = {
   base: "https://huggingface.co/musetric/beat-this-onnx/resolve/25308706dda545c0d5950065bb0604ad71bcf1f5",
@@ -98,8 +99,9 @@ async function modelFile(name: keyof typeof MODEL.files): Promise<string> {
 
 // The take as the film plays it (its tempo lock), 22.05 kHz mono.
 function decode(file: string, filter: string): Float32Array {
+  const input = localInput(file);
   const out = ffmpegSync(
-    ["-v", "error", "-i", file, "-af", filter, "-ac", "1", "-ar", String(RATE), "-f", "f32le", "-"],
+    ["-v", "error", ...input, "-af", filter, "-ac", "1", "-ar", String(RATE), "-f", "f32le", "-"],
     `decode ${file} for Beat This!`,
     { maxBuffer: 1 << 30 }
   );

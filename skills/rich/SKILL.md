@@ -335,6 +335,33 @@ Lyria は区間を 4・8 小節に丸め、0〜4 小節ずらし、ときに抜�
 利用者が曲を「ださい」などと言ったら、score.txt の作風を書き直して `bgm` から `score`・`build` をやり直す。
 映像の書き直しは要らない（一打の一覧は `score` と `build` が書き直す）。
 
+### 手元の曲に差し替える
+
+利用者が手元の曲（mp3 か wav）で試したいと言ったときに使う。映像・語り・候補は残し、曲だけを替える。
+新しい曲は作らない（`bgm` は実行しない）。
+
+1. 今の `score` の値（`take` と `bars`）を `plan.md` に写す。戻すときに使う
+2. 曲を `<work>/audio/choices/` に置く。名前は英数字で始め、フォルダを挟まない（`audio/choices/alt.mp3`）。
+   リンク、作業フォルダの外のファイル、中身が名前の形式でないファイルは読まない
+3. `script.json` の `score` を、`take` の代わりに `file` で書く（`take` と `file` は同時に書けない）
+
+   ```json
+   "score": { "file": "audio/choices/alt.mp3", "bars": "0-19" }
+   ```
+
+4. `motion-render score <work>` を実行する。最初に、その曲を測った小節表（`take 0: audio/choices/alt.mp3 …`）が出る。
+   頭出しと拍は、候補の表ではなく、この曲の音から測り直す。表を見て `bars` を直し、`check:` の行が無くなるまで `score` をやり直す
+5. `check:` の行が無くても、山場の頭と最後の一打の打音の数と余韻は `audio/score.wav` を聴いて確かめる。
+   検査は 1 拍目の一打と音量だけを見るので、1 発のはずの一打が 2 発でも通る。聴いていなければ、聴いていないと報告する
+6. 同期を確かめる。`preview` で `sync: ok` を見てから `build` し、`audio:` の行（MP4 の中の曲のずれ）を見る
+
+`score` の後に、曲のファイル名・ファイルの中身・`bars`・`bpm` のどれかが変わると、`build` は
+`script.json's "score" changed since the score was made` で止まる。`score` をやり直す。
+
+**戻す**: `score` を手順 1 で写した `{ "take": …, "bars": … }` に戻し、`motion-render score <work>` を実行する。
+`audio/score.wav`・`audio/hits.json`・`film/kit/timing.js` が、元の候補の曲で書き直される。
+候補（`audio/bgm/`）、`takes.json`、語りは差し替えの間も変わらない。`audio/choices/` の曲は残しておいてよい。
+
 ## 効果音
 
 `ELEVENLABS_API_KEY` があるときだけ付ける。無ければ付けずに進め、報告で「効果音はキーが無いので付けていない」と書く。
