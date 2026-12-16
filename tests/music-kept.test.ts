@@ -34,6 +34,8 @@ const BROKEN_META: [string, string | null][] = [
   ["cut off part way", '{"file": "bgm.mp3", "pro'],
   ["without the list of its music", '{"prompt": "p"}'],
 ];
+const UNLISTED_PIECE =
+  /Not in audio\/bgm\.json: audio\/bgm\.mp3\. .*nothing was generated\. Move them away to make a new piece, or "motion-render bgm .* --new" replaces them .*\$0\.10 with lyria-4/s;
 const setMeta = (dir: string, text: string | null): void => {
   if (text !== null) writeFileSync(join(dir, "audio", "bgm.json"), text);
 };
@@ -47,9 +49,7 @@ describe("music kept when bgm.json cannot say what it is", () => {
       setMeta(dir, text);
       gemini.fetch.mockImplementation(async () => song("new"));
 
-      await expect(bgm(dir, loadScript(dir), 30)).rejects.toThrow(
-        /audio\/bgm\.mp3 is kept: audio\/bgm\.json .* nothing was generated\. "motion-render bgm .* --new" replaces it .*\$0\.10 with lyria-4/s
-      );
+      await expect(bgm(dir, loadScript(dir), 30)).rejects.toThrow(UNLISTED_PIECE);
       expect(gemini.fetch).not.toHaveBeenCalled();
       expect(read(dir, "audio", "bgm.mp3")).toBe("kept");
 
@@ -70,7 +70,7 @@ describe("music kept when bgm.json cannot say what it is", () => {
       gemini.fetch.mockImplementation(async () => song("new"));
 
       await expect(bgmTakes(dir, loadScript(dir), 120, TIMING)).rejects.toThrow(
-        /takes 2 are kept: audio\/bgm\.json .* nothing was generated\. "motion-render bgm .* --new" makes 4 new takes \(\$0\.40 with lyria-4\)/s
+        /Not in audio\/bgm\.json: audio\/bgm\/take2\.mp3\. .*nothing was generated\. Move them away to make takes 1, 2, 3, 4, or "motion-render bgm .* --new" makes 4 new takes \(\$0\.40 with lyria-4\)/s
       );
       expect(gemini.fetch).not.toHaveBeenCalled();
       expect(read(dir, "audio", "bgm", "take2.mp3")).toBe("kept-2");
@@ -81,19 +81,43 @@ describe("music kept when bgm.json cannot say what it is", () => {
     }
   );
 
-  it("leaves bgm.json as it was when writing the new one stops part way", async () => {
+  it("keeps a piece it saved but could not record, and does not pay for it again", async () => {
     const dir = workDir(SCRIPT);
     gemini.fetch.mockImplementation(async () => song("first"));
     await bgm(dir, loadScript(dir), 30);
-    const before = read(dir, "audio", "bgm.json");
+    writeFileSync(join(dir, "script.json"), JSON.stringify({ ...SCRIPT, bgm: "warm piano" }));
 
     disk.fails = true;
     gemini.fetch.mockImplementation(async () => song("second"));
-    await expect(bgm(dir, loadScript(dir), 30, true)).rejects.toThrow(/ENOSPC/);
-    expect(read(dir, "audio", "bgm.json")).toBe(before);
+    await expect(bgm(dir, loadScript(dir), 30)).rejects.toThrow(/ENOSPC/);
+    disk.fails = false;
+    gemini.fetch.mockClear();
+
+    await expect(bgm(dir, loadScript(dir), 30)).rejects.toThrow(UNLISTED_PIECE);
+    expect(gemini.fetch).not.toHaveBeenCalled();
+    expect(read(dir, "audio", "bgm.mp3")).toBe("second");
   });
 
-  it("leaves the takes' bgm.json as it was when writing it stops part way", async () => {
+  it("keeps new takes it saved but could not record, and does not pay for them again", async () => {
+    const dir = beatWork();
+    gemini.fetch.mockImplementation(async () => song("old"));
+    await bgmTakes(dir, loadScript(dir), 120, TIMING);
+    writeFileSync(join(dir, "score.txt"), "A new direction.");
+
+    disk.fails = true;
+    gemini.fetch.mockImplementation(async () => song("new"));
+    await expect(bgmTakes(dir, loadScript(dir), 120, TIMING)).rejects.toThrow(/ENOSPC/);
+    disk.fails = false;
+    gemini.fetch.mockClear();
+
+    await expect(bgmTakes(dir, loadScript(dir), 120, TIMING)).rejects.toThrow(
+      /Not in audio\/bgm\.json: audio\/bgm\/take1\.mp3, /
+    );
+    expect(gemini.fetch).not.toHaveBeenCalled();
+    expect(read(dir, "audio", "bgm", "take1.mp3")).toBe("new");
+  });
+
+  it("leaves the takes' bgm.json as it was when writing it stops part way, and keeps the take it saved", async () => {
     const dir = beatWork();
     let n = 0;
     gemini.fetch.mockImplementation(async () => (++n === 2 ? blocked() : song(`take-${n}`)));
@@ -102,9 +126,79 @@ describe("music kept when bgm.json cannot say what it is", () => {
 
     disk.fails = true;
     gemini.fetch.mockImplementation(async () => song("again"));
-    const { lines } = await bgmTakes(dir, loadScript(dir), 120, TIMING);
+    const { made, lines } = await bgmTakes(dir, loadScript(dir), 120, TIMING);
     expect(lines.join("\n")).toMatch(/take 2: .*ENOSPC/);
+    expect(made).not.toContain("audio/bgm/take2.mp3");
     expect(read(dir, "audio", "bgm.json")).toBe(before);
+    disk.fails = false;
+    gemini.fetch.mockClear();
+
+    await expect(bgmTakes(dir, loadScript(dir), 120, TIMING)).rejects.toThrow(
+      /Not in audio\/bgm\.json: audio\/bgm\/take2\.mp3\./
+    );
+    expect(gemini.fetch).not.toHaveBeenCalled();
+    expect(read(dir, "audio", "bgm", "take2.mp3")).toBe("again");
+  });
+});
+
+describe("take files bgm.json does not list, beside a bgm.json that can be read", () => {
+  it.each([["take2.mp3"], ["take3.wav"]])(
+    "does not fill in the missing takes over %s, which no run recorded",
+    async (stray) => {
+      const dir = beatWork();
+      let n = 0;
+      gemini.fetch.mockImplementation(async () => (++n === 1 ? song("take-1") : blocked()));
+      await bgmTakes(dir, loadScript(dir), 120, TIMING);
+      expect(bgmJson(dir).takes).toEqual(["audio/bgm/take1.mp3"]);
+      writeFileSync(join(dir, "audio", "bgm", stray), "saved before a stop");
+      gemini.fetch.mockReset();
+      gemini.fetch.mockImplementation(async () => song("new"));
+
+      await expect(bgmTakes(dir, loadScript(dir), 120, TIMING)).rejects.toThrow(
+        new RegExp(
+          `Not in audio/bgm\\.json: audio/bgm/${stray.replace(".", "\\.")}\\. .*nothing was generated\\. Move them away to make takes 2, 3, 4, or "motion-render bgm .* --new" makes 4 new takes \\(\\$0\\.40 with lyria-4\\)`,
+          "s"
+        )
+      );
+      expect(gemini.fetch).not.toHaveBeenCalled();
+      expect(read(dir, "audio", "bgm", stray)).toBe("saved before a stop");
+    }
+  );
+
+  it("makes no take over the files when bgm.json lists none of them", async () => {
+    const dir = beatWork();
+    gemini.fetch.mockImplementation(async () => song("kept"));
+    await bgmTakes(dir, loadScript(dir), 120, TIMING);
+    writeFileSync(
+      join(dir, "audio", "bgm.json"),
+      JSON.stringify({ ...bgmJson(dir), takes: [] }, null, 2)
+    );
+    gemini.fetch.mockClear();
+
+    await expect(bgmTakes(dir, loadScript(dir), 120, TIMING)).rejects.toThrow(
+      /Not in audio\/bgm\.json: audio\/bgm\/take1\.mp3, audio\/bgm\/take2\.mp3, audio\/bgm\/take3\.mp3, audio\/bgm\/take4\.mp3\./
+    );
+    expect(gemini.fetch).not.toHaveBeenCalled();
+    expect(read(dir, "audio", "bgm", "take2.mp3")).toBe("kept");
+  });
+
+  it("does not mix an old take into the new ones when --new brings back only some", async () => {
+    const dir = beatWork();
+    gemini.fetch.mockImplementation(async () => song("old"));
+    await bgmTakes(dir, loadScript(dir), 120, TIMING);
+    let n = 0;
+    gemini.fetch.mockImplementation(async () => (++n === 2 ? blocked() : song("new")));
+
+    const { made } = await bgmTakes(dir, loadScript(dir), 120, TIMING, true);
+    expect(made).toEqual(["audio/bgm/take1.mp3", "audio/bgm/take3.mp3", "audio/bgm/take4.mp3"]);
+    expect(bgmJson(dir).takes).toEqual(made);
+    expect(read(dir, "audio", "bgm", "take2.mp3")).toBe("old");
+    gemini.fetch.mockClear();
+
+    await expect(bgmTakes(dir, loadScript(dir), 120, TIMING)).rejects.toThrow(
+      /Not in audio\/bgm\.json: audio\/bgm\/take2\.mp3\./
+    );
+    expect(gemini.fetch).not.toHaveBeenCalled();
   });
 });
 
