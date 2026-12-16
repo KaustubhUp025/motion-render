@@ -44,14 +44,14 @@ What Google's pages do not say for Lyria:
 How motion-render sends requests:
 
 - **One request per piece or take.** motion-render does not send a BGM request again on its own. The one exception is HTTP 429 (Gemini is busy), which made nothing: it waits as long as Gemini asks, up to 180 seconds and 10 waits in all, then sends the request again, or stops if Gemini asks for more.
-- **Saved music is reused without a request.** A default film keeps its piece while the `bgm` prompt in `script.json` is the same. A rich film keeps its takes while `score.txt` and `bpm` are the same. After some takes fail, the next run makes only the missing takes, at $0.10 each, and only while the model and the prompt are those the kept takes were made with. The prompt holds the film's times from `timing.json`, so a film whose times changed gets no missing takes.
-- **Making music again is billed in full.** `--new` makes a new piece ($0.10) or four new takes ($0.40). So does a changed `bgm` prompt, `score.txt` or `bpm`.
+- **Saved music is reused without a request.** A default film keeps its piece while the `bgm` prompt in `script.json` is the same. A rich film keeps its takes while `score.txt` and `bpm` are the same. One exception: music recorded in a `bgm.json` written by an earlier version, which records no direction, is kept even after the `bgm` prompt, `score.txt` or `bpm` changes, and nothing is sent for it; only `--new` replaces it. After some takes fail, the next run makes only the missing takes, at $0.10 each with the default `lyria-4` ($0.08 each when `script.json` names `lyria-3.5`), and only while the model and the prompt are those the kept takes were made with. The prompt holds the film's times from `timing.json`, so a film whose times changed gets no missing takes.
+- **Making music again is billed in full.** `--new` makes a new piece or four new takes: $0.10 or $0.40 with the default `lyria-4`, and $0.08 or $0.32 when `script.json` names `lyria-3.5`. So does a changed `bgm` prompt, `score.txt` or `bpm`, apart from the exception above.
 
 ## Existing films
 
 - A film whose `script.json` names no `bgmModel` gets `lyria-4` the next time new music is made.
-- Music already saved in `audio/` is kept on the terms above, and nothing is sent for it, including music made with `lyria-3.5`. `bgm` says it kept it, and `--new` replaces it at the new price.
-- Takes of a rich film made with another model are not filled in with `lyria-4`: when some are missing, `bgm` says so and makes none. `--new` makes four new takes ($0.40).
+- Music already saved in `audio/` is kept on the terms above, and nothing is sent for it, including music made with `lyria-3.5`. `bgm` says it kept it, and `--new` replaces it at the price of the model `script.json` asks for.
+- Takes of a rich film made with another model are not filled in: when some are missing, `bgm` says so and makes none. `--new` makes four new takes ($0.40 with the default `lyria-4`).
 - To stay on Lyria 3.5, set `"bgmModel": "lyria-3.5"` in `script.json`.
 - Both models need the paid tier, as before.
 
