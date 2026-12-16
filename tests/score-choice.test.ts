@@ -1,10 +1,11 @@
 // Scoring a beat-synced film from a music file the user put in audio/choices instead of a take:
 // "score" measures the file itself, the takes and the narration stay as they were, a result made
 // from other music is not mixed, and naming the take again brings the first score back.
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -24,6 +25,7 @@ import {
   renderScore,
   savedTake,
   writeWav,
+  type Take,
 } from "../skills/motion-render/scripts/score.ts";
 import {
   checkHits,
@@ -66,9 +68,43 @@ const SCRIPT = {
   ],
 };
 const LOUD = new Array<"loud">(12).fill("loud");
+const ALT_FILE = "audio/choices/alt.wav";
 
-// A work with take 1 measured, and the film's bar count.
-function work(): { dir: string; bars: number } {
+const score = (dir: string, cut: object, bpm = BPM): void =>
+  writeFileSync(join(dir, "script.json"), JSON.stringify({ ...SCRIPT, bpm, score: cut }));
+
+// Measuring and rendering music is what takes the time here, so each is done once for the file and
+// every test that only starts from its result gets a copy: a work with take 1 measured, the same
+// work with alt.wav scored (and alt.wav as "score" measures it), and the two pieces of music: alt.wav
+// (the take's tempo, its downbeats 47 ms after the take's, 12 bars) and other music in its place.
+// No work file names the folder it is in, so a copy is that work.
+const ready = {} as {
+  base: string;
+  scored: string;
+  bars: number;
+  measured: Take;
+  alt: Buffer;
+  other: Buffer;
+};
+const copy = (from: string): string => {
+  const dir = tempDir("mr-work-");
+  cpSync(from, dir, { recursive: true });
+  return dir;
+};
+// A test's synchronous measuring keeps Node from its own messages to the runner: let them through
+// between tests.
+const yieldToNode = (): Promise<void> => new Promise((r) => setImmediate(r));
+
+beforeAll(async () => {
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  const wav = (x: Float32Array): Buffer => {
+    const f = join(tempDir(), "x.wav");
+    writeWav(x, f);
+    return readFileSync(f);
+  };
+  ready.alt = wav(drumTrack(BPM, 0.347, LOUD));
+  ready.other = wav(drumTrack(BPM, 0.3, LOUD));
+
   const dir = workDir(SCRIPT, { intro: 1.3, drop: 1.0 });
   for (const d of ["audio/bgm", "audio/choices", "film/kit"])
     mkdirSync(join(dir, d), { recursive: true });
@@ -77,11 +113,28 @@ function work(): { dir: string; bars: number } {
   const take = measureTake(dir, "audio/bgm/take1.wav", 1, BPM);
   writeFileSync(join(dir, "audio", "bgm", "takes.json"), JSON.stringify([take]));
   const timing = writeTiming(dir, loadScript(dir));
-  return { dir, bars: Math.ceil(timing.total / BAR - 1e-6) };
-}
+  ready.base = dir;
+  ready.bars = Math.ceil(timing.total / BAR - 1e-6);
+  await yieldToNode();
 
-const score = (dir: string, cut: object, bpm = BPM): void =>
-  writeFileSync(join(dir, "script.json"), JSON.stringify({ ...SCRIPT, bpm, score: cut }));
+  ready.scored = copy(dir);
+  writeFileSync(join(ready.scored, ALT_FILE), ready.alt);
+  score(ready.scored, { file: ALT_FILE, bars: `0-${ready.bars - 1}` });
+  await runScore(ready.scored);
+  ready.measured = measureTake(ready.scored, ALT_FILE, 0, BPM);
+  vi.restoreAllMocks();
+  await yieldToNode();
+});
+
+// A work with take 1 measured, and the film's bar count.
+const work = (): { dir: string; bars: number } => ({ dir: copy(ready.base), bars: ready.bars });
+
+// That work with alt.wav scored for all the film's bars.
+const scored = (): { dir: string; bars: number; alt: { file: string; bars: string } } => ({
+  dir: copy(ready.scored),
+  bars: ready.bars,
+  alt: { file: ALT_FILE, bars: `0-${ready.bars - 1}` },
+});
 
 const stale =
   (dir: string): (() => unknown) =>
@@ -117,7 +170,8 @@ function offBars(wav: string): number {
 }
 
 let log: string[];
-beforeEach(() => {
+beforeEach(async () => {
+  await yieldToNode();
   log = [];
   vi.stubGlobal(
     "fetch",
@@ -128,10 +182,11 @@ beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation((s: string) => void log.push(s));
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
-afterEach(() => {
+afterEach(async () => {
   played.around = undefined;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  await yieldToNode();
 });
 
 describe("a score from a file in audio/choices", () => {
@@ -144,10 +199,19 @@ describe("a score from a file in audio/choices", () => {
     const before = kept(dir);
 
     // the same tempo, its downbeats 47 ms after the take's, 12 bars long
-    const alt = { file: "audio/choices/alt.wav", bars: `0-${bars - 1}` };
-    writeWav(drumTrack(BPM, 0.347, LOUD), join(dir, alt.file));
+    const alt = { file: ALT_FILE, bars: `0-${bars - 1}` };
+    writeFileSync(join(dir, alt.file), ready.alt);
     score(dir, alt);
     expect(stale(dir)).toThrow(/changed since the score was made/);
+
+    // its bars are counted on the file, and its table comes before the refusal
+    log = [];
+    score(dir, { ...alt, bars: "0-13" });
+    await expect(runScore(dir)).rejects.toThrow(/bar 13 is past the take's 12 bars/);
+    expect(log.join("\n")).toMatch(/^take 0: audio\/choices\/alt\.wav/);
+
+    log = [];
+    score(dir, alt);
     await runScore(dir);
     expect(log.join("\n")).toMatch(/^take 0: audio\/choices\/alt\.wav {2}120 BPM, .*, 12 bars$/m);
     expect(offBars(join(dir, "audio", "score.wav"))).toBeLessThan(0.008);
@@ -158,16 +222,8 @@ describe("a score from a file in audio/choices", () => {
     renderScore(dir, loadScript(dir), loadTiming(dir), wrong, { out });
     expect(offBars(join(out, "score.wav"))).toBeGreaterThan(0.03);
 
-    // its bars are counted on the file, and its table comes before the refusal
-    log = [];
-    score(dir, { ...alt, bars: "0-13" });
-    await expect(runScore(dir)).rejects.toThrow(/bar 13 is past the take's 12 bars/);
-    expect(log.join("\n")).toMatch(/^take 0: audio\/choices\/alt\.wav/);
-
     // other music under the same name, other bars, another tempo: "score" again first
-    score(dir, alt);
-    await runScore(dir);
-    writeWav(drumTrack(BPM, 0.3, LOUD), join(dir, alt.file));
+    writeFileSync(join(dir, alt.file), ready.other);
     expect(stale(dir)).toThrow(/changed since the score was made/);
     await runScore(dir);
     expect(stale(dir)).not.toThrow();
@@ -186,15 +242,11 @@ describe("a score from a file in audio/choices", () => {
   });
 
   it("leaves no score for build when the file changes while it is scored", async () => {
-    const { dir, bars } = work();
-    const alt = { file: "audio/choices/alt.wav", bars: `0-${bars - 1}` };
-    writeWav(drumTrack(BPM, 0.347, LOUD), join(dir, alt.file));
-    score(dir, alt);
-    await runScore(dir);
+    const { dir, alt } = scored();
     expect(stale(dir)).not.toThrow();
     // measured as "score" measures it, then other music put under the same name before the end
-    const measured = { ...measureTake(dir, alt.file, 0, BPM), sha256: hash(join(dir, alt.file)) };
-    writeWav(drumTrack(BPM, 0.3, LOUD), join(dir, alt.file));
+    const measured = { ...ready.measured, sha256: hash(join(dir, alt.file)) };
+    writeFileSync(join(dir, alt.file), ready.other);
     expect(() => renderScore(dir, loadScript(dir), loadTiming(dir), measured)).toThrow(
       /audio\/choices\/alt\.wav changed while it was scored: run "motion-render score" again/
     );
@@ -206,27 +258,20 @@ describe("a score from a file in audio/choices", () => {
 
 describe("music that changes after it was measured", () => {
   it("plays the music it measured while other music is put under its name", async () => {
-    const { dir, bars } = work();
-    const alt = { file: "audio/choices/alt.wav", bars: `0-${bars - 1}` };
+    const { dir, alt } = scored();
     const path = join(dir, alt.file);
-    writeWav(drumTrack(BPM, 0.347, LOUD), path);
-    const measured = readFileSync(path);
-    score(dir, alt);
-    await runScore(dir);
     const first = made(dir);
-    const other = join(tempDir(), "other.wav");
-    writeWav(drumTrack(BPM, 0.3, LOUD), other);
     // other music under the name only while the score is played, the measured file back after it
     played.around = (read) => {
-      writeFileSync(path, readFileSync(other));
+      writeFileSync(path, ready.other);
       read();
-      writeFileSync(path, measured);
+      writeFileSync(path, ready.alt);
     };
     await runScore(dir);
     expect(made(dir)).toEqual(first);
     // left there: no score for build, and no copy of the music left behind
     played.around = (read) => {
-      writeFileSync(path, readFileSync(other));
+      writeFileSync(path, ready.other);
       read();
     };
     await expect(runScore(dir)).rejects.toThrow(/alt\.wav changed while it was scored/);
@@ -235,12 +280,8 @@ describe("music that changes after it was measured", () => {
   });
 
   it("gives preview and sync no hits of a score made from other music or another take", async () => {
-    const { dir, bars } = work();
+    const { dir, bars, alt } = scored();
     const take = { take: 1, bars: `4-${3 + bars}` };
-    const alt = { file: "audio/choices/alt.wav", bars: `0-${bars - 1}` };
-    writeWav(drumTrack(BPM, 0.347, LOUD), join(dir, alt.file));
-    score(dir, alt);
-    await runScore(dir);
     const refused = async (): Promise<void> => {
       const old = /changed since the score was made: run "motion-render score/;
       const preview = spawnSync(process.execPath, [CLI, "preview", dir], { encoding: "utf8" });
@@ -248,7 +289,7 @@ describe("music that changes after it was measured", () => {
       await expect(runSync(dir, join(dir, "film.mp4"))).rejects.toThrow(old);
     };
     // other music under the same name
-    writeWav(drumTrack(BPM, 0.3, LOUD), join(dir, alt.file));
+    writeFileSync(join(dir, alt.file), ready.other);
     await refused();
     // back to the take, then to the file again, each before "score"
     score(dir, take);
@@ -265,19 +306,17 @@ describe("one command at a time on a work's score", () => {
 
   it("refuses a second score, preview and sync while one is scored, through any path to the work", async () => {
     const { dir, bars } = work();
-    const alt = { file: "audio/choices/alt.wav", bars: `0-${bars - 1}` };
+    const alt = { file: ALT_FILE, bars: `0-${bars - 1}` };
     const path = join(dir, alt.file);
-    writeWav(drumTrack(BPM, 0.347, LOUD), path);
+    writeFileSync(path, ready.alt);
     score(dir, alt);
-    const other = join(tempDir(), "other.wav");
-    writeWav(drumTrack(BPM, 0.3, LOUD), other);
     const alias = join(tempDir(), "alias");
     symlinkSync(dir, alias);
     // while this score plays its copy: other music under the name, then a score of it through
     // another path to the work, a preview and a sync
     let runs: ReturnType<typeof cli>[] = [];
     played.around = (read) => {
-      writeFileSync(path, readFileSync(other));
+      writeFileSync(path, ready.other);
       runs = [cli("score", alias), cli("preview", dir), cli("sync", dir, join(dir, "film.mp4"))];
       read();
     };
@@ -323,12 +362,8 @@ describe("the tempo of the hits a film is drawn from", () => {
   };
 
   it("refuses old hits once script.json drops its bpm, with timing.json still at 120", async () => {
-    const { dir, bars } = work();
-    const alt = { file: "audio/choices/alt.wav", bars: `0-${bars - 1}` };
-    writeWav(drumTrack(BPM, 0.347, LOUD), join(dir, alt.file));
-    score(dir, alt);
-    await runScore(dir);
-    writeWav(drumTrack(BPM, 0.3, LOUD), join(dir, alt.file));
+    const { dir, alt } = scored();
+    writeFileSync(join(dir, alt.file), ready.other);
     writeFileSync(
       join(dir, "script.json"),
       JSON.stringify({ bgm: "-", scenes: SCRIPT.scenes, score: alt })
@@ -372,16 +407,13 @@ describe("the tempo of the hits a film is drawn from", () => {
     expect(check(dir)).not.toThrow();
 
     // a file's score.json records its tempo, and it must be the film's too
-    const alt = { file: "audio/choices/alt.wav", bars: `0-${bars - 1}` };
-    writeWav(drumTrack(BPM, 0.347, LOUD), join(dir, alt.file));
-    score(dir, alt);
-    await runScore(dir);
-    expect(check(dir)).not.toThrow();
-    edit(dir, "audio/score.json", (v) => void (v.bpm = 125));
-    expect(check(dir)).toThrow(/audio\/score\.json 125: run "motion-render score/);
-    await runScore(dir);
-    expect(check(dir)).not.toThrow();
-    expect(scoreInput(dir, loadScript(dir), -20).gain).toBeGreaterThan(0);
+    const file = scored().dir;
+    expect(check(file)).not.toThrow();
+    edit(file, "audio/score.json", (v) => void (v.bpm = 125));
+    expect(check(file)).toThrow(/audio\/score\.json 125: run "motion-render score/);
+    await runScore(file);
+    expect(check(file)).not.toThrow();
+    expect(scoreInput(file, loadScript(file), -20).gain).toBeGreaterThan(0);
   });
 
   it("gives a film with no bpm left none of the old hits", async () => {
@@ -415,14 +447,14 @@ describe("the music file a score may name", () => {
     await refused("audio/choices/take.wav", /plain file in the work's audio\/choices, not a link/);
     // a list of other files named like a song (ffmpeg's concat format): refused, and ffmpeg does
     // not play the file it lists
-    writeWav(drumTrack(BPM, 0.3, LOUD), join(dir, "audio", "choices", "other.wav"));
+    writeFileSync(join(dir, "audio", "choices", "other.wav"), ready.other);
     const list = join(dir, "audio", "choices", "list.mp3");
     writeFileSync(list, "ffconcat version 1.0\nfile other.wav\n");
     await refused("audio/choices/list.mp3", /audio\/choices\/list\.mp3 is not an MP3 file/);
     expect(() => decodeMono(list)).toThrow(/ffmpeg could not decode/);
     // a choices folder that is a link out of the work
     const outside = tempDir();
-    writeWav(drumTrack(BPM, 0.3, LOUD), join(outside, "x.wav"));
+    writeFileSync(join(outside, "x.wav"), ready.other);
     rmSync(join(dir, "audio", "choices"), { recursive: true });
     symlinkSync(outside, join(dir, "audio", "choices"));
     await refused("audio/choices/x.wav", /not a link/);
