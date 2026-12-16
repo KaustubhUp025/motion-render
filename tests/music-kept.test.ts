@@ -1,7 +1,7 @@
 // Music already made is not paid for again when bgm.json cannot say what it is, nor filled in for other
 // times than the kept takes were asked for; bgm.json itself is never left half written.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SCRIPT, workDir } from "./helpers.ts";
 import { bgm, bgmTakes } from "../skills/motion-render/scripts/music.ts";
@@ -189,16 +189,46 @@ describe("take files bgm.json does not list, beside a bgm.json that can be read"
     let n = 0;
     gemini.fetch.mockImplementation(async () => (++n === 2 ? blocked() : song("new")));
 
-    const { made } = await bgmTakes(dir, loadScript(dir), 120, TIMING, true);
+    const { made, lines } = await bgmTakes(dir, loadScript(dir), 120, TIMING, true);
     expect(made).toEqual(["audio/bgm/take1.mp3", "audio/bgm/take3.mp3", "audio/bgm/take4.mp3"]);
     expect(bgmJson(dir).takes).toEqual(made);
     expect(read(dir, "audio", "bgm", "take2.mp3")).toBe("old");
+    const said = lines.join("\n");
+    expect(said).not.toMatch(/makes only the missing ones/);
+    expect(said).toMatch(
+      /take 2: audio\/bgm\/take2\.mp3 is not one of these takes .*"motion-render bgm .*" stops on it and makes nothing.*mv .*audio\/bgm\/take2\.mp3 .*take2\.old\.mp3.*then "motion-render bgm .*" makes takes 2 \(\$0\.10 with lyria-4\)/s
+    );
     gemini.fetch.mockClear();
 
     await expect(bgmTakes(dir, loadScript(dir), 120, TIMING)).rejects.toThrow(
       /Not in audio\/bgm\.json: audio\/bgm\/take2\.mp3\./
     );
     expect(gemini.fetch).not.toHaveBeenCalled();
+
+    // moved as it says, the next run makes take 2 only
+    renameSync(join(dir, "audio", "bgm", "take2.mp3"), join(dir, "take2.old.mp3"));
+    gemini.fetch.mockImplementation(async () => song("new-2"));
+    const next = await bgmTakes(dir, loadScript(dir), 120, TIMING);
+    expect(gemini.fetch).toHaveBeenCalledTimes(1);
+    expect(next.made).toHaveLength(4);
+    expect(read(dir, "audio", "bgm", "take2.mp3")).toBe("new-2");
+  });
+
+  it("names the old take that stays apart from a take that is only missing, when --new brings back only some", async () => {
+    const dir = beatWork();
+    let n = 0;
+    gemini.fetch.mockImplementation(async () => (++n === 4 ? blocked() : song("old")));
+    await bgmTakes(dir, loadScript(dir), 120, TIMING);
+    n = 0;
+    gemini.fetch.mockImplementation(async () => (++n >= 3 ? blocked() : song("new")));
+
+    // takes 3 and 4 fail: the old take 3 stays on disk, and take 4 never had a file
+    const { made, lines } = await bgmTakes(dir, loadScript(dir), 120, TIMING, true);
+    expect(made).toEqual(["audio/bgm/take1.mp3", "audio/bgm/take2.mp3"]);
+    const said = lines.join("\n");
+    expect(said).toMatch(/take 3: audio\/bgm\/take3\.mp3 is not one of these takes/);
+    expect(said).not.toMatch(/take 4: audio/);
+    expect(said).toMatch(/then "motion-render bgm .*" makes takes 3, 4 \(\$0\.20 with lyria-4\)/);
   });
 });
 
