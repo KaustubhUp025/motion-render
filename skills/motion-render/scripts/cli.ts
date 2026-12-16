@@ -14,6 +14,7 @@ import { makeOutput } from "./output.ts";
 import { checkLayout, formatIssue } from "./layout.ts";
 import { repeatIssues } from "./repeat.ts";
 import { writeKit, writeKitTiming } from "./kit.ts";
+import { releaseScoreLocks, withScoreLock } from "./lock.ts";
 import {
   narrate,
   bgmFile,
@@ -41,6 +42,7 @@ import {
   type Timing,
 } from "./work.ts";
 import {
+  checkHits,
   runBeatBgm,
   runScore,
   runSync,
@@ -323,6 +325,7 @@ function checkInputs(work: string, script: Script): void {
       `narration missing for: ${missing.join(", ")} (run "motion-render narrate ${work}")`
     );
   if (!script.bpm) bgmFile(work);
+  checkHits(work, script);
   checkSfx(work, script);
 }
 
@@ -392,12 +395,18 @@ interface Command {
   run(args: string[], options: Options): Promise<void> | void;
 }
 
+// A beat-synced film's preview and build read its score from start to end (the hits, the mix, the
+// sync after the MP4): not while "score" writes it (lock.ts).
+function readingScore(work: string, cmd: string, run: () => Promise<void>): Promise<void> {
+  return loadScript(work).bpm || loadTiming(work).bpm ? withScoreLock(work, cmd, run) : run();
+}
+
 function runBuild([a, b]: string[], { fps }: Options): Promise<void> {
   const work = resolve(a!);
   const out = resolve(
     b ?? join(process.env.MOTION_RENDER_OUT_DIR || process.cwd(), `${basename(work)}.mp4`)
   );
-  return build(work, out, fps);
+  return readingScore(work, "build", () => build(work, out, fps));
 }
 
 function printSheet(file: string, names: string[]): void {
@@ -435,6 +444,7 @@ async function buildEstimate(film: Film, fps: number, blur: number): Promise<str
 async function preview(work: string, out?: string): Promise<void> {
   const script = loadScript(work);
   const timing = loadTiming(work);
+  checkHits(work, script);
   const filmDir = join(work, "film");
   checkFilmDir(filmDir);
   if (isHtmlFilm(filmDir)) writeKitTiming(work);
@@ -461,7 +471,13 @@ const COMMANDS = new Map<string, Command>([
   ["sync", { args: [2, 2], run: ([w, m]) => runSync(resolve(w!), resolve(m!)) }],
   ["sfx", { args: [1, 1], run: ([w]) => runSfx(resolve(w!)) }],
   ["sheet", { args: [2, 3], run: ([w, m, o]) => runSheet(resolve(w!), resolve(m!), o) }],
-  ["preview", { args: [1, 2], run: ([w, o]) => preview(resolve(w!), o) }],
+  [
+    "preview",
+    {
+      args: [1, 2],
+      run: ([w, o]) => readingScore(resolve(w!), "preview", () => preview(resolve(w!), o)),
+    },
+  ],
   ["kit", { args: [1, 1], run: ([w]) => runKit(resolve(w!)) }],
   ["prepare", { args: [2, 2], run: ([s, f]) => runPrepare(s!, f!) }],
   ["stills", { args: [3, 3], run: ([f, o, t]) => stills(f!, o!, t!) }],
@@ -529,6 +545,7 @@ function exitWhenWritten(): void {
 
 // Every way out, a failed command's too, ends in process.exit, so the work files go here.
 process.on("exit", removeTempDirs);
+process.on("exit", releaseScoreLocks);
 // A stop by signal exits too, with the shell's code for it. Without this the process dies before
 // "exit", or, once Chromium is up, Playwright's own handler only closes the browser. Ctrl-C still
 // reaches ffmpeg itself (same process group).

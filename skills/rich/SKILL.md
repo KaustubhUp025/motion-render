@@ -349,6 +349,53 @@ Lyria は区間を 4・8 小節に丸め、0〜4 小節ずらし、ときに抜�
 利用者が曲を「ださい」などと言ったら、score.txt の作風を書き直して `bgm` から `score`・`build` をやり直す（新しい候補 4 本で 0.40 ドルかかる）。
 映像の書き直しは要らない（一打の一覧は `score` と `build` が書き直す）。
 
+1 つの作品では、`score`・`preview`・`build`・`sync` を同時に 1 つしか実行できない。2 つ目は
+`"motion-render <コマンド>" (pid N) is using the score of …` で止まるので、先のコマンドが終わってから実行し直す。
+この排他は `audio/score.lock` で行う。強制終了したコマンドはこのファイルを残す。そのコマンドがもう動いていないことを確かめてから消す。
+空き容量が無くてこのファイルを書けなかったコマンドは、`could not write the score lock` で何もせずに止まり、ファイルを残さない。容量を空けてから実行し直す。
+
+`bpm` を変えたり外したりすると、`script.json`・`timing.json`・`audio/hits.json`（と、記録があれば `audio/score.json`）の速さが食い違う。
+そのまま進めると、`preview`・`build`・`sync` は古い一打を使わず、`the film's tempo differs` で止まる。
+`score` も、`script.json` と `timing.json` の速さが違ううちは、曲を測る前に同じ行で止まる（並べ直す前の尺で曲を作ると、後の `narrate` で尺が変わっても検査を通ってしまうため）。
+その行の案内のとおり、`narrate`（場面を新しい速さで並べ直す）をやり直し、`score` が候補（`take`）なら `bgm --again`
+（候補を新しい速さで測り直す。新しい候補は作らない）、手元の曲（`file`）ならそのまま `score` をやり直す。
+候補は `bgm` が測った速さのまま鳴るので、測った速さと `bpm` が違う候補では `score` が `take N was measured at …` で止まる。
+`bgm` は測った速さを候補ごとに `audio/bgm/takes.json` へ記録しており、少しでも違えば止まる。記録の無い古い候補は、2 小節以上あれば
+先頭と末尾の小節の頭（1 ms 単位で保存）の間隔を `bpm` から求めた間隔と比べ、1 ms を超えてずれたときだけ止まる。
+そのため小節の少ない古い候補や、速さの差がわずかな古い候補は、速さが違っても止まらないことがある。0〜1 小節の古い候補は速さを見分けられないので、そのまま鳴らす。
+`bpm` を変えたときは、止まったかどうかにかかわらず、候補（`take`）は `narrate` → `bgm --again` → `score` の順で測り直す。
+手元の曲（`file`）は `narrate` → `score` のままで、通常版への戻し方も変わらない（下の「手元の曲に差し替える」）。
+`bpm` を外して拍の無い動画に戻したときは、`score` に `take` や `file` が残っていても `bgm --again` と `score` は要らない。
+止まった行の案内のとおり `narrate` をやり直してから、止まったコマンドをやり直す。残った一打は映像にも `"snap": "hit"` の効果音にも使われない（効果音は語の秒で鳴る）。
+
+### 手元の曲に差し替える
+
+利用者が手元の曲（mp3 か wav）で試したいと言ったときに使う。映像・語り・候補は残し、曲だけを替える。
+新しい曲は作らない（`bgm` は実行しない）。
+
+1. 今の `score` の値（`take` と `bars`）を `plan.md` に写す。戻すときに使う
+2. 曲を `<work>/audio/choices/` に置く。名前は英数字で始め、フォルダを挟まない（`audio/choices/alt.mp3`）。
+   リンク、作業フォルダの外のファイル、中身が名前の形式でないファイルは読まない
+3. `script.json` の `score` を、`take` の代わりに `file` で書く（`take` と `file` は同時に書けない）
+
+   ```json
+   "score": { "file": "audio/choices/alt.mp3", "bars": "0-19" }
+   ```
+
+4. `motion-render score <work>` を実行する。最初に、その曲を測った小節表（`take 0: audio/choices/alt.mp3 …`）が出る。
+   頭出しと拍は、候補の表ではなく、この曲の音から測り直す。表を見て `bars` を直し、`check:` の行が無くなるまで `score` をやり直す
+5. `check:` の行が無くても、山場の頭と最後の一打の打音の数と余韻は `audio/score.wav` を聴いて確かめる。
+   検査は 1 拍目の一打と音量だけを見るので、1 発のはずの一打が 2 発でも通る。聴いていなければ、聴いていないと報告する
+6. 同期を確かめる。`preview` で `sync: ok` を見てから `build` し、`audio:` の行（MP4 の中の曲のずれ）を見る
+
+`score` の後に、曲のファイル名・ファイルの中身・`bars` のどれかが変わるか、`take` と `file` を切り替えると、
+`preview`・`build`・`sync` は前の曲の一打を使わず、`script.json's "score" changed since the score was made` で止まる。
+`score` をやり直す。`score` は曲を 1 回だけ読み、測るのも並べるのもその中身から行う。
+
+**戻す**: `score` を手順 1 で写した `{ "take": …, "bars": … }` に戻し、`motion-render score <work>` を実行する。
+`audio/score.wav`・`audio/hits.json`・`film/kit/timing.js` が、元の候補の曲で書き直される。
+候補（`audio/bgm/`）、`takes.json`、語りは差し替えの間も変わらない。`audio/choices/` の曲は残しておいてよい。
+
 ## 効果音
 
 `ELEVENLABS_API_KEY` があるときだけ付ける。無ければ付けずに進め、報告で「効果音はキーが無いので付けていない」と書く。

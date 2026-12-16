@@ -2,12 +2,21 @@
 // level and drum pattern) so Claude can choose a take and the order of its bars; the chosen bars are
 // then played at the film's tempo onto the film's bar grid, and the drum hits of the result are
 // written for the film to animate from.
-import { existsSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { decodeMono, decodeStereo, db, percentile, RATE, SR } from "./signal.ts";
 import { measureTempo } from "./tempo.ts";
 import { detectHits, pattern, type Hit } from "./hits.ts";
-import { clock, type Script, type Timing } from "./work.ts";
+import { clock, type ScoreCut, type Script, type Timing } from "./work.ts";
 import { isRecord, readJson } from "./json.ts";
 
 const BIAS = 0.005; // s: the beat tracker reads onsets this much early (measured on synthetic tracks)
@@ -32,10 +41,12 @@ export interface Take {
   take: number;
   file: string;
   measured: number; // BPM as generated
+  targetBpm?: number; // the film's tempo it was measured at and locked to (none in older takes.json)
   filter: string; // ffmpeg filter that locks it to the film's tempo
   beat: number; // s per beat after the lock
   votes: { kick: number[]; change: number[] };
   moved?: number; // beats its bar starts were moved by, to where Beat This! hears the downbeats (downbeat.ts)
+  sha256?: string; // a file in audio/choices: the hash of the contents it was measured and played from
   bars: TakeBar[];
 }
 
@@ -77,6 +88,7 @@ export function measureTake(
     take,
     file,
     measured: Math.round(raw.bpm * 100) / 100,
+    targetBpm: bpm,
     filter,
     beat: tempo.T,
     votes: tempo.votes,
@@ -205,6 +217,7 @@ function isTake(v: unknown): v is Take {
     typeof v.take === "number" &&
     typeof v.file === "string" &&
     typeof v.filter === "string" &&
+    (v.targetBpm === undefined || typeof v.targetBpm === "number") &&
     Array.isArray(v.bars)
   );
 }
@@ -218,6 +231,54 @@ export function loadTakes(work: string): Take[] {
     throw new Error(`${file} is malformed: run "motion-render bgm ${work}" again`);
   return raw;
 }
+
+// The take script.score names, as "bgm" measured it.
+export function savedTake(work: string, n: number): Take {
+  const take = loadTakes(work).find((t) => t.take === n);
+  if (!take) throw new Error(`take ${n} is not in audio/bgm/takes.json`);
+  return take;
+}
+
+// The bytes of a music file in audio/choices (script.score.file), checked before ffmpeg reads it: a
+// plain file inside the work, with no link on its way there (a link could lead to a take, the
+// rendered score or a file outside the work), starting as its name says it is.
+function readChoice(work: string, file: string): Buffer {
+  const path = join(work, file);
+  if (!existsSync(path)) throw new Error(`${file} not found: put the music file there first`);
+  if (realpathSync(path) !== join(realpathSync(work), file) || !lstatSync(path).isFile())
+    throw new Error(`${file} must be a plain file in the work's audio/choices, not a link`);
+  const b = readFileSync(path);
+  const wav = file.endsWith(".wav");
+  const ok = wav
+    ? b.toString("latin1", 0, 4) === "RIFF" && b.toString("latin1", 8, 12) === "WAVE"
+    : b.toString("latin1", 0, 3) === "ID3" || (b[0] === 0xff && (b[1]! & 0xe0) === 0xe0);
+  if (!ok) throw new Error(`${file} is not ${wav ? "a WAV" : "an MP3"} file`);
+  return b;
+}
+
+// What a rendered score was made from, as audio/score.json records it. A file is also known by its
+// contents and the tempo it was measured at, so new music under the same name, or another "bpm",
+// asks for "score" again.
+export function scoreSource(work: string, cut: ScoreCut, bpm: number): Record<string, unknown> {
+  if ("take" in cut) return { take: cut.take, bars: cut.bars };
+  return { file: cut.file, sha256: sha256(readChoice(work, cut.file)), bpm, bars: cut.bars };
+}
+
+const sha256 = (b: Buffer): string => createHash("sha256").update(b).digest("hex");
+
+// Copies a music file in audio/choices into `dir` under the same name, from the bytes read once and
+// checked, and returns their hash. "score" measures and plays only this copy, so music put under that
+// name meanwhile does not get into the score.
+export function copyChoice(work: string, file: string, dir: string): string {
+  const b = readChoice(work, file);
+  mkdirSync(dirname(join(dir, file)), { recursive: true });
+  writeFileSync(join(dir, file), b);
+  return sha256(b);
+}
+
+const SOURCE = ["take", "file", "sha256", "bpm", "bars"];
+export const sameSource = (a: Record<string, unknown>, b: Record<string, unknown>): boolean =>
+  SOURCE.every((k) => a[k] === b[k]);
 
 export interface Scored {
   wav: string;
@@ -309,20 +370,28 @@ function moments(timing: Timing, bar: number, lv: number[], hits: Hit[]): string
   return out;
 }
 
-// Renders script.score onto the film's bars: audio/score.wav and audio/hits.json (or into `out`, to
-// try a score without touching the work's own files).
+// The tempo and the score of a script that is ready to score.
+export function scoreCut(script: Script): { bpm: number; cut: ScoreCut } {
+  const { bpm, score: cut } = script;
+  if (!bpm || !cut)
+    throw new Error('script.json needs "bpm" and "score" ({ "take": 1, "bars": "..." }) first');
+  return { bpm, cut };
+}
+
+// Renders script.score, played from `take` (the take it names, or its file as measured, read under
+// `music`: the copy copyChoice made), onto the film's bars: audio/score.wav and audio/hits.json (or
+// into `out`, to try a score without touching the work's own files). audio/score.json, which lets
+// build use them, goes first and comes back only when the music is still what was measured.
 export function renderScore(
   work: string,
   script: Script,
   timing: Timing,
-  out = join(work, "audio")
+  take: Take,
+  { out = join(work, "audio"), music = work }: { out?: string; music?: string } = {}
 ): Scored {
-  const bpm = script.bpm,
-    cut = script.score;
-  if (!bpm || !cut)
-    throw new Error('script.json needs "bpm" and "score" ({ "take": 1, "bars": "..." }) first');
-  const take = loadTakes(work).find((t) => t.take === cut.take);
-  if (!take) throw new Error(`take ${cut.take} is not in audio/bgm/takes.json`);
+  const { bpm, cut } = scoreCut(script);
+  const meta = join(out, "score.json");
+  rmSync(meta, { force: true });
   const bar = 240 / bpm,
     filmBars = Math.ceil(timing.total / bar - 1e-6);
   const notes: string[] = [];
@@ -338,7 +407,7 @@ export function renderScore(
     filmBars
   );
   const audio = renderBars(
-    decodeStereo(join(work, take.file), take.filter),
+    decodeStereo(join(music, take.file), take.filter),
     take.bars.map((b) => b.t),
     map,
     bpm,
@@ -352,10 +421,13 @@ export function renderScore(
   const rel = lv.map((v) => Math.round(v - loud));
   const hits = detectHits(mono, bpm, 0);
   writeFileSync(join(out, "hits.json"), JSON.stringify({ bpm, bar, hits }));
-  writeFileSync(
-    join(out, "score.json"),
-    JSON.stringify({ take: cut.take, bars: cut.bars, loud: Math.round(loud * 10) / 10 }, null, 2)
-  );
+  const source =
+    "take" in cut
+      ? { take: cut.take, bars: cut.bars }
+      : { file: cut.file, sha256: take.sha256, bpm, bars: cut.bars };
+  if (!sameSource(source, scoreSource(work, cut, bpm)))
+    throw new Error(`${take.file} changed while it was scored: run "motion-render score" again`);
+  writeFileSync(meta, JSON.stringify({ ...source, loud: Math.round(loud * 10) / 10 }, null, 2));
   return {
     wav,
     loud,

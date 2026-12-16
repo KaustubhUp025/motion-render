@@ -36,12 +36,13 @@ interface Scene {
   stop?: true; // the music stops in the bar before this scene, so that bar is kept free of voice
 }
 
-// Which generated take scores the film, and which of its bars play at each bar of the film
-// ("0-11,12-18,-1,30": ranges, single bars, -1 for a silent bar).
-interface ScoreCut {
-  take: number;
-  bars: string;
-}
+// What scores the film, and which of its bars play at each bar of the film ("0-11,12-18,-1,30":
+// ranges, single bars, -1 for a silent bar): a generated take, or a music file the user put in
+// audio/choices to try instead (measured by "score" itself; the takes stay as they were).
+export type ScoreCut = { take: number; bars: string } | { file: string; bars: string };
+
+// A file in the work's audio/choices: a plain name, so the path cannot leave that folder.
+const CHOICE = /^audio\/choices\/[A-Za-z0-9][\w.-]*\.(mp3|wav)$/;
 
 export interface Script {
   bgm: string;
@@ -188,9 +189,7 @@ function parseScenes(value: unknown, sfxVolume: number): Scene[] {
 function parseScore(v: unknown): ScoreCut | undefined {
   if (v === undefined) return undefined;
   if (!isRecord(v)) fail('"score" must be an object: { "take": 1, "bars": "0-15,-1,16-31" }');
-  const { take, bars } = v;
-  if (typeof take !== "number" || !Number.isInteger(take) || take < 1)
-    fail('"score.take" must be the number of a take (1, 2, ...)');
+  const { take, file, bars } = v;
   if (
     typeof bars !== "string" ||
     !/^\s*-?\d+(\s*-\s*\d+)?(\s*,\s*-?\d+(\s*-\s*\d+)?)*\s*$/.test(bars)
@@ -198,6 +197,14 @@ function parseScore(v: unknown): ScoreCut | undefined {
     fail(
       '"score.bars" must list bars like "0-11,12-18,-1,30" (ranges, single bars, -1 for silence)'
     );
+  if (file !== undefined) {
+    if (take !== undefined) fail('"score" plays a "take" or a "file", not both');
+    if (typeof file !== "string" || !CHOICE.test(file))
+      fail('"score.file" must be an .mp3 or .wav in audio/choices, like "audio/choices/alt.mp3"');
+    return { file, bars };
+  }
+  if (typeof take !== "number" || !Number.isInteger(take) || take < 1)
+    fail('"score.take" must be the number of a take (1, 2, ...)');
   return { take, bars };
 }
 
