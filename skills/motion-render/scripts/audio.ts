@@ -210,15 +210,37 @@ export class Busy extends Error {
 const BUSY_TOTAL_MS = 180_000;
 const BUSY_TRIES = 10;
 
-// The wait an HTTP 429 asks for: Gemini's RetryInfo ("retryDelay": "23s") or a Retry-After header
-// in seconds, else `fallback` ms. Never more than a minute at a time.
-export function busyWait(body: unknown, retryAfter: string | null, fallback: number): number {
+// Gemini's RetryInfo in a 429's body ("retryDelay": "23s").
+function retryDelay(body: unknown): unknown {
   const details = field(field(body, "error"), "details");
-  const delay = Array.isArray(details)
+  return Array.isArray(details)
     ? details.map((d: unknown) => field(d, "retryDelay")).find((d) => typeof d === "string")
     : undefined;
+}
+
+// The wait a speech or sound-effect 429 asks for: Gemini's RetryInfo or a Retry-After header in
+// seconds, else `fallback` ms. Never more than a minute at a time: these calls are free to ask again.
+export function busyWait(body: unknown, retryAfter: string | null, fallback: number): number {
+  const delay = retryDelay(body);
   const s = typeof delay === "string" ? parseFloat(delay) : Number(retryAfter ?? NaN);
   return Math.min(60_000, Number.isFinite(s) && s >= 0 ? s * 1000 : fallback);
+}
+
+// The least a paid call's 429 asks it to wait, in ms: the later of Gemini's RetryInfo and a
+// Retry-After header (seconds or an HTTP date), each only when valid; null when neither is. Never cut
+// short, so a paid request is not sent before the provider said it would take it.
+function paidWait(body: unknown, retryAfter: string | null): number | null {
+  const delay = retryDelay(body);
+  const after = retryAfter?.trim() ?? "";
+  const waits = [
+    typeof delay === "string" && /^\d+(\.\d+)?s$/.test(delay) ? parseFloat(delay) * 1000 : NaN,
+    /^\d+$/.test(after)
+      ? Number(after) * 1000
+      : /^[A-Za-z]{3}\b/.test(after) // an HTTP date starts with its day's name
+        ? Date.parse(after) - Date.now()
+        : NaN,
+  ].filter(Number.isFinite);
+  return waits.length ? Math.max(0, ...waits) : null;
 }
 
 // Runs `attempt` up to `tries` times, logging each failure under `label`, and rethrows the last error.
@@ -303,8 +325,11 @@ async function post(model: string, key: string, body: object, call: Call): Promi
     if (!res.ok) {
       const detail = field(field(json, "error"), "message");
       const msg = `HTTP ${res.status} ${typeof detail === "string" ? detail : ""}`.trim();
-      if (res.status === 429)
-        throw new Busy(`${model}: ${msg}`, busyWait(json, res.headers.get("retry-after"), 5_000));
+      if (res.status === 429) {
+        const after = res.headers.get("retry-after");
+        const wait = call.paid ? (paidWait(json, after) ?? 5_000) : busyWait(json, after, 5_000);
+        throw new Busy(`${model}: ${msg}`, wait);
+      }
       throw new Error(msg);
     }
     return json;
