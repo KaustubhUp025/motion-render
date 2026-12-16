@@ -205,6 +205,12 @@ async function score(work: string): Promise<void> {
     throw new Error(
       'score is for beat-synced films: set "bpm" in script.json and run narrate again'
     );
+  // A score at another tempo than the scenes were laid out at would pass for theirs once narrate
+  // lays them out again: refused before anything is measured or written.
+  if (script.bpm !== timing.bpm)
+    throw new Error(
+      `the film's tempo differs: script.json ${script.bpm}, timing.json ${timing.bpm ?? "none"}: run "motion-render narrate ${work}" to lay the scenes out at script.json's tempo, then "motion-render score ${work}"`
+    );
   const { bpm, cut } = scoreCut(script);
   // A file is read from a copy of this run, from its measuring to its last downbeat check.
   const music = "take" in cut ? work : tempDir("mr-choice-");

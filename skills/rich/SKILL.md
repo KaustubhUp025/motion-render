@@ -338,11 +338,13 @@ Lyria は区間を 4・8 小節に丸め、0〜4 小節ずらし、ときに抜�
 1 つの作品では、`score`・`preview`・`build`・`sync` を同時に 1 つしか実行できない。2 つ目は
 `"motion-render <コマンド>" (pid N) is using the score of …` で止まるので、先のコマンドが終わってから実行し直す。
 この排他は `audio/score.lock` で行う。強制終了したコマンドはこのファイルを残す。そのコマンドがもう動いていないことを確かめてから消す。
+空き容量が無くてこのファイルを書けなかったコマンドは、`could not write the score lock` で何もせずに止まり、ファイルを残さない。容量を空けてから実行し直す。
 
 `bpm` を変えたり外したりすると、`script.json`・`timing.json`・`audio/hits.json`（と、記録があれば `audio/score.json`）の速さが食い違う。
 そのまま進めると、`preview`・`build`・`sync` は古い一打を使わず、`the film's tempo differs` で止まる。
+`score` も、`script.json` と `timing.json` の速さが違ううちは、曲を測る前に同じ行で止まる（並べ直す前の尺で曲を作ると、後の `narrate` で尺が変わっても検査を通ってしまうため）。
 その行の案内のとおり、`narrate`（場面を新しい速さで並べ直す）と `score` をやり直す。
-`bpm` を外して拍の無い動画に戻したときは `score` は要らない。`narrate` をやり直せば、残った一打は使われない。
+`bpm` を外して拍の無い動画に戻したときは `score` は要らない。`narrate` をやり直せば、残った一打は映像にも `"snap": "hit"` の効果音にも使われない（効果音は語の秒で鳴る）。
 
 ### 手元の曲に差し替える
 

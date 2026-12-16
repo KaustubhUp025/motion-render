@@ -283,11 +283,12 @@ export function voiceInStops(work: string, script: Script, timing: Timing): Sync
 // word (lead + its time in the scene's WAV / speed), plus the offset, and with `snap` the nearest
 // kick, snare or rim hit within an eighth of a bar, as beat.snap moves the film's motion. Times
 // copied from words.json by hand were off by 0.03-0.40 s in #87. Before the score is arranged there
-// are no hits, and a snapped effect keeps its word time.
+// are no hits, and a snapped effect keeps its word time. A film laid out without a beat keeps it too:
+// the hits a score left are of a film that is gone, as kit.ts leaves them out of the page.
 export function resolveSfxTimes(work: string, script: Script, timing: Timing): Script {
   if (!script.scenes.some((s) => s.sfx.some((fx) => fx.word))) return script;
   const words = loadWords(work, script);
-  const hits = loadSnapHits(work);
+  const hits = timing.bpm === undefined ? null : loadSnapHits(work);
   const scenes = script.scenes.map((sc) => ({
     ...sc,
     sfx: sc.sfx.map((fx) => {
