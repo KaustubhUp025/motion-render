@@ -92,7 +92,12 @@ const KEPT = ["audio/bgm/take1.wav", ALT, "audio/intro.wav", "audio/drop.wav"];
 const tempo = (dir: string): number =>
   measureTempo(decodeMono(join(dir, "audio", "score.wav")), 118).bpm;
 
-beforeEach(() => {
+// The tests measure and score synchronously, so the file would run as one block that keeps Node
+// from its own messages to the runner: let them through before each test.
+const yieldToNode = (): Promise<void> => new Promise((r) => setImmediate(r));
+
+beforeEach(async () => {
+  await yieldToNode();
   vi.stubGlobal(
     "fetch",
     vi.fn(() => {
