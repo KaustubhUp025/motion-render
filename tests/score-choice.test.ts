@@ -29,6 +29,7 @@ import {
 } from "../skills/motion-render/scripts/score.ts";
 import {
   checkHits,
+  runBeatBgm,
   runScore,
   runSync,
   scoreInput,
@@ -353,7 +354,9 @@ describe("the tempo of the hits a film is drawn from", () => {
       `the film's tempo differs: script\\.json ${s}, timing\\.json ${t}, audio/hits\\.json ${h}`
     );
   const narrate = /: run "motion-render narrate .*" to lay the scenes out at script\.json's tempo/;
-  const rescore = /: run "motion-render score [^"]*"$/;
+  // a take is measured at the film's tempo before it is scored again
+  const rescore =
+    /: run "motion-render bgm [^"]* --again" to measure the takes at script\.json's tempo \(no new ones\), then "motion-render score [^"]*"$/;
   const check = (dir: string) => (): void => checkHits(dir, loadScript(dir));
   const edit = (dir: string, file: string, change: (v: Record<string, unknown>) => void): void => {
     const v = JSON.parse(readFileSync(join(dir, file), "utf8")) as Record<string, unknown>;
@@ -427,22 +430,33 @@ describe("the tempo of the hits a film is drawn from", () => {
     expect(seconds()).toBeCloseTo(before, 2);
 
     // 100 BPM in script.json before narrate: refused before the score or the kit is touched
-    const refused =
-      /script\.json 100, timing\.json 120: run "motion-render narrate .*" to lay the scenes out at script\.json's tempo, then "motion-render score /;
+    const refused = (then: string): RegExp =>
+      new RegExp(
+        `script\\.json 100, timing\\.json 120: run "motion-render narrate .*" to lay the scenes out at script\\.json's tempo, then "motion-render ${then} `
+      );
     score(dir, take, 100);
-    await expect(runScore(dir)).rejects.toThrow(refused);
+    await expect(runScore(dir)).rejects.toThrow(refused("bgm"));
     expect(made(dir)).toEqual(first);
     // a file too, before it is measured
     const file = scored();
     const files = made(file.dir);
     log = [];
     score(file.dir, file.alt, 100);
-    await expect(runScore(file.dir)).rejects.toThrow(refused);
+    await expect(runScore(file.dir)).rejects.toThrow(refused("score"));
     expect(log).toEqual([]);
     expect(made(file.dir)).toEqual(files);
 
-    // narrate, then score: the new length and hits
+    // narrate, then score: the take, still as measured at 120, is refused until bgm --again
+    writeFileSync(
+      join(dir, "audio", "bgm.json"),
+      JSON.stringify({ takes: ["audio/bgm/take1.wav"] })
+    );
     writeTiming(dir, loadScript(dir));
+    await expect(runScore(dir)).rejects.toThrow(
+      /take 1 was measured at 120 BPM, the film is at 100: run "motion-render bgm .* --again"/
+    );
+    expect(made(dir)).toEqual(first);
+    await runBeatBgm(dir, loadScript(dir), 100, true);
     await runScore(dir);
     const after = loadTiming(dir).total;
     expect(after).toBeGreaterThan(before);
@@ -453,6 +467,7 @@ describe("the tempo of the hits a film is drawn from", () => {
     // back to 120 the same way: the first score again
     score(dir, take);
     writeTiming(dir, loadScript(dir));
+    await runBeatBgm(dir, loadScript(dir), BPM, true);
     await runScore(dir);
     expect(made(dir)).toEqual(first);
   });

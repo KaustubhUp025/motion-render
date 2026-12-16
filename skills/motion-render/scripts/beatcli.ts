@@ -194,6 +194,29 @@ async function measureChoice(work: string, file: string, bpm: number, dir: strin
   return take;
 }
 
+// What scores the film at script.json's tempo once the scenes are laid out at it. A take plays as
+// "bgm" measured it, so "bgm --again" measures the takes at that tempo first (no new takes); a file
+// is measured by "score" itself.
+function rescore(work: string, script: Script): string {
+  const score = `"motion-render score ${work}"`;
+  return script.score && "take" in script.score
+    ? `"motion-render bgm ${work} --again" to measure the takes at script.json's tempo (no new ones), then ${score}`
+    : score;
+}
+
+// A take measured at another tempo is locked to that tempo, its bars that tempo's bar apart: played
+// on the film's bars it would keep the old tempo.
+function checkTakeTempo(work: string, script: Script, take: Take, bpm: number): void {
+  const first = take.bars[0],
+    last = take.bars.at(-1);
+  if (!first || !last || first === last) return;
+  const at = (240 * (take.bars.length - 1)) / (last.t - first.t);
+  if (Math.abs(at - bpm) > 0.25)
+    throw new Error(
+      `take ${take.take} was measured at ${Math.round(at * 10) / 10} BPM, the film is at ${bpm}: run ${rescore(work, script)}`
+    );
+}
+
 // "score" writes the score files one after another: one run at a time (lock.ts).
 export const runScore = (work: string): Promise<void> =>
   withScoreLock(work, "score", () => score(work));
@@ -209,7 +232,7 @@ async function score(work: string): Promise<void> {
   // lays them out again: refused before anything is measured or written.
   if (script.bpm !== timing.bpm)
     throw new Error(
-      `the film's tempo differs: script.json ${script.bpm}, timing.json ${timing.bpm ?? "none"}: run "motion-render narrate ${work}" to lay the scenes out at script.json's tempo, then "motion-render score ${work}"`
+      `the film's tempo differs: script.json ${script.bpm}, timing.json ${timing.bpm ?? "none"}: run "motion-render narrate ${work}" to lay the scenes out at script.json's tempo, then ${rescore(work, script)}`
     );
   const { bpm, cut } = scoreCut(script);
   // A file is read from a copy of this run, from its measuring to its last downbeat check.
@@ -217,6 +240,7 @@ async function score(work: string): Promise<void> {
   try {
     const take =
       "take" in cut ? savedTake(work, cut.take) : await measureChoice(work, cut.file, bpm, music);
+    if ("take" in cut) checkTakeTempo(work, script, take, bpm);
     const s = renderScore(work, script, timing, take, { music });
     if (existsSync(join(work, "film", "kit"))) writeKitTiming(work);
     console.log(filmTable(timing, s, script.bpm));
@@ -263,8 +287,8 @@ function checkTempo(work: string, script: Script, recorded: unknown): void {
   const show = (b: unknown): string => (typeof b === "number" ? String(b) : "none");
   const fix =
     script.bpm === timing
-      ? `run "motion-render score ${work}"`
-      : `run "motion-render narrate ${work}" to lay the scenes out at script.json's tempo, then "motion-render score ${work}"`;
+      ? `run ${rescore(work, script)}`
+      : `run "motion-render narrate ${work}" to lay the scenes out at script.json's tempo, then ${rescore(work, script)}`;
   const record = recorded === undefined ? "" : `, audio/score.json ${show(recorded)}`;
   throw new Error(
     `the film's tempo differs: script.json ${show(script.bpm)}, timing.json ${show(timing)}, audio/hits.json ${show(hits)}${record}: ${fix}`
