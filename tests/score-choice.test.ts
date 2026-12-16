@@ -4,10 +4,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadScript, loadTiming, writeTiming } from "../skills/motion-render/scripts/work.ts";
+import { writeKitTiming } from "../skills/motion-render/scripts/kit.ts";
 import { decodeMono } from "../skills/motion-render/scripts/signal.ts";
 import { measureTempo } from "../skills/motion-render/scripts/tempo.ts";
 import {
@@ -16,7 +25,12 @@ import {
   savedTake,
   writeWav,
 } from "../skills/motion-render/scripts/score.ts";
-import { runScore, runSync, scoreInput } from "../skills/motion-render/scripts/beatcli.ts";
+import {
+  checkHits,
+  runScore,
+  runSync,
+  scoreInput,
+} from "../skills/motion-render/scripts/beatcli.ts";
 import { drumTrack, tempDir, workDir } from "./helpers.ts";
 
 const CLI = join(import.meta.dirname, "..", "skills", "motion-render", "scripts", "cli.ts");
@@ -242,6 +256,149 @@ describe("music that changes after it was measured", () => {
     await runScore(dir);
     score(dir, alt);
     await refused();
+  });
+});
+
+describe("one command at a time on a work's score", () => {
+  const cli = (...args: string[]) =>
+    spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8" });
+
+  it("refuses a second score, preview and sync while one is scored, through any path to the work", async () => {
+    const { dir, bars } = work();
+    const alt = { file: "audio/choices/alt.wav", bars: `0-${bars - 1}` };
+    const path = join(dir, alt.file);
+    writeWav(drumTrack(BPM, 0.347, LOUD), path);
+    score(dir, alt);
+    const other = join(tempDir(), "other.wav");
+    writeWav(drumTrack(BPM, 0.3, LOUD), other);
+    const alias = join(tempDir(), "alias");
+    symlinkSync(dir, alias);
+    // while this score plays its copy: other music under the name, then a score of it through
+    // another path to the work, a preview and a sync
+    let runs: ReturnType<typeof cli>[] = [];
+    played.around = (read) => {
+      writeFileSync(path, readFileSync(other));
+      runs = [cli("score", alias), cli("preview", dir), cli("sync", dir, join(dir, "film.mp4"))];
+      read();
+    };
+    await expect(runScore(dir)).rejects.toThrow(/alt\.wav changed while it was scored/);
+    for (const r of runs) {
+      expect(r.status).not.toBe(0);
+      expect(r.stderr).toMatch(/"motion-render score" \(pid \d+\) is using the score of /);
+    }
+    // nothing of the other music's score: build has no score, and the lock is gone
+    expect(stale(dir)).toThrow(/no score yet/);
+    expect(existsSync(join(dir, "audio", "score.lock"))).toBe(false);
+    await runScore(dir);
+    expect(stale(dir)).not.toThrow();
+  });
+
+  it("names a lock a stopped command left, and leaves it", async () => {
+    const { dir, bars } = work();
+    score(dir, { take: 1, bars: `4-${3 + bars}` });
+    const lock = join(dir, "audio", "score.lock");
+    writeFileSync(lock, JSON.stringify({ pid: 999999, cmd: "build", since: "2026-12-16T00:00Z" }));
+    await expect(runScore(dir)).rejects.toThrow(
+      /"motion-render build" \(pid 999999\) is using the score of .*If it is not running any more, delete .*audio\/score\.lock/
+    );
+    expect(existsSync(lock)).toBe(true);
+    rmSync(lock);
+    await runScore(dir);
+    expect(existsSync(lock)).toBe(false);
+  });
+});
+
+describe("the tempo of the hits a film is drawn from", () => {
+  const tempo = (s: string, t: string, h: string): RegExp =>
+    new RegExp(
+      `the film's tempo differs: script\\.json ${s}, timing\\.json ${t}, audio/hits\\.json ${h}`
+    );
+  const narrate = /: run "motion-render narrate .*" to lay the scenes out at script\.json's tempo/;
+  const rescore = /: run "motion-render score [^"]*"$/;
+  const check = (dir: string) => (): void => checkHits(dir, loadScript(dir));
+  const edit = (dir: string, file: string, change: (v: Record<string, unknown>) => void): void => {
+    const v = JSON.parse(readFileSync(join(dir, file), "utf8")) as Record<string, unknown>;
+    change(v);
+    writeFileSync(join(dir, file), JSON.stringify(v));
+  };
+
+  it("refuses old hits once script.json drops its bpm, with timing.json still at 120", async () => {
+    const { dir, bars } = work();
+    const alt = { file: "audio/choices/alt.wav", bars: `0-${bars - 1}` };
+    writeWav(drumTrack(BPM, 0.347, LOUD), join(dir, alt.file));
+    score(dir, alt);
+    await runScore(dir);
+    writeWav(drumTrack(BPM, 0.3, LOUD), join(dir, alt.file));
+    writeFileSync(
+      join(dir, "script.json"),
+      JSON.stringify({ bgm: "-", scenes: SCRIPT.scenes, score: alt })
+    );
+    const preview = spawnSync(process.execPath, [CLI, "preview", dir], { encoding: "utf8" });
+    expect(preview.stderr).toMatch(tempo("none", "120", "120"));
+    expect(preview.stderr).toMatch(narrate);
+    await expect(runSync(dir, join(dir, "film.mp4"))).rejects.toThrow(tempo("none", "120", "120"));
+  });
+
+  it("checks the tempo both ways, keeps an older take's score, and passes after score", async () => {
+    const { dir, bars } = work();
+    // before the first score there are no hits to check
+    score(dir, { take: 1, bars: `4-${3 + bars}` });
+    expect(check(dir)).not.toThrow();
+    await runScore(dir);
+    // a take's score.json records no bpm: it stands on script.json, timing.json and the hits
+    expect(JSON.parse(readFileSync(join(dir, "audio", "score.json"), "utf8"))).not.toHaveProperty(
+      "bpm"
+    );
+    expect(check(dir)).not.toThrow();
+
+    // timing.json without the tempo script.json has
+    const timing = readFileSync(join(dir, "timing.json"));
+    edit(dir, "timing.json", (v) => {
+      delete v.bpm;
+      delete v.end;
+    });
+    expect(check(dir)).toThrow(tempo("120", "none", "120"));
+    expect(check(dir)).toThrow(narrate);
+    writeFileSync(join(dir, "timing.json"), timing);
+    // another tempo in script.json than the scenes were laid out at
+    score(dir, { take: 1, bars: `4-${3 + bars}` }, BPM + 10);
+    expect(check(dir)).toThrow(tempo("130", "120", "120"));
+    score(dir, { take: 1, bars: `4-${3 + bars}` });
+    // hits at another tempo than the film's
+    edit(dir, "audio/hits.json", (v) => void (v.bpm = 125));
+    expect(check(dir)).toThrow(tempo("120", "120", "125"));
+    expect(check(dir)).toThrow(rescore);
+    await runScore(dir);
+    expect(check(dir)).not.toThrow();
+
+    // a file's score.json records its tempo, and it must be the film's too
+    const alt = { file: "audio/choices/alt.wav", bars: `0-${bars - 1}` };
+    writeWav(drumTrack(BPM, 0.347, LOUD), join(dir, alt.file));
+    score(dir, alt);
+    await runScore(dir);
+    expect(check(dir)).not.toThrow();
+    edit(dir, "audio/score.json", (v) => void (v.bpm = 125));
+    expect(check(dir)).toThrow(/audio\/score\.json 125: run "motion-render score/);
+    await runScore(dir);
+    expect(check(dir)).not.toThrow();
+    expect(scoreInput(dir, loadScript(dir), -20).gain).toBeGreaterThan(0);
+  });
+
+  it("gives a film with no bpm left none of the old hits", async () => {
+    const { dir, bars } = work();
+    score(dir, { take: 1, bars: `4-${3 + bars}` });
+    await runScore(dir);
+    expect(readFileSync(join(dir, "film", "kit", "timing.js"), "utf8")).toMatch(
+      /window\.__hits = \{"bpm":120/
+    );
+    // back to a film without a beat: the narration laid out again, audio/hits.json left there
+    writeFileSync(join(dir, "script.json"), JSON.stringify({ bgm: "-", scenes: SCRIPT.scenes }));
+    writeTiming(dir, loadScript(dir));
+    expect(check(dir)).not.toThrow();
+    writeKitTiming(dir);
+    expect(readFileSync(join(dir, "film", "kit", "timing.js"), "utf8")).toMatch(
+      /window\.__hits = null;/
+    );
   });
 });
 
