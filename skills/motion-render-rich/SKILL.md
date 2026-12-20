@@ -49,8 +49,9 @@ Claude Motion を使うのは、利用者が Motion を指定したときと、�
 
 ## 0. 準備（毎回、最初に確かめる）
 
-1. `motion-render docs` を実行し、出たフォルダを `<base>` とする。コマンドが無いかエラーで止まるときは、motion-render スキルの
-   「0. 準備」の 1・2 で入れてから実行し直す。motion-render スキルも入っていなければ、利用者に
+1. `motion-render docs` を実行し、出たフォルダを `<base>` とする。コマンドが無いかエラーで止まるとき（`docs` を持たない前のコマンドが
+   残っているときも。`--version` が同じ版を出しても入れ直す）は、motion-render スキルの「0. 準備」の 1・2 で入れ直し、
+   `docs` が motion-render スキルのフォルダを出すまで確かめてから進む。motion-render スキルも入っていなければ、利用者に
    `npx skills add umiyosh/motion-render --skill motion-render -g` で入れるよう（Claude Code ならプラグインとして入れるよう）案内して止まる
 2. `motion-render --version` を、このファイルの frontmatter の `metadata.version` と比べる。違えば、2 つのスキルを同じ版に
    そろえるよう案内する（`npx skills update -g`）。違う版のコマンドでは、曲の候補の作り直し（課金される）などの指示の意味がずれることがある

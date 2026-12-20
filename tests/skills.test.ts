@@ -12,6 +12,7 @@ import {
   readdirSync,
   realpathSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -280,4 +281,57 @@ describe("motion-render docs", () => {
         expect(existsSync(join(r.stdout.trim(), file)), file).toBe(true);
     }
   });
+
+  // 1.7.0 shipped without docs: it answers --version with the same version as this one, so only
+  // `docs` tells it apart (SKILL.md「0. 準備」1), and step 2 has to replace it without --force.
+  it("is restored over an older command of the same version by the two lines of 「0. 準備」", () => {
+    const prep = (md: string): string => /## 0\. 準備[\s\S]*?\n## /.exec(md)?.[0] ?? "";
+    expect(prep(PLAIN)).toMatch(/`motion-render docs` が成功し、`<skill>` の実体パス/);
+    expect(prep(PLAIN)).toMatch(/`docs` が失敗するか別のフォルダを出す[\s\S]*版が同じでも/);
+    expect(prep(RICH)).toMatch(/同じ版を出しても入れ直す/);
+
+    const version = packageVersion("skills/motion-render/package.json");
+    const old = tempDir();
+    writeFileSync(
+      join(old, "package.json"),
+      JSON.stringify({ name: "motion-render", version, bin: { "motion-render": "cli.mjs" } })
+    );
+    writeFileSync(
+      join(old, "cli.mjs"),
+      `if (process.argv[2] === "--version") console.log(${JSON.stringify(version)});\n` +
+        `else { console.error("unknown command or wrong arguments"); process.exit(2); }\n`
+    );
+    const prefix = tempDir();
+    const install = (dir: string): void => {
+      execFileSync(
+        "npm",
+        [
+          "install",
+          "-g",
+          "--prefix",
+          prefix,
+          "--offline",
+          "--ignore-scripts",
+          "--no-audit",
+          "--no-fund",
+          dir,
+        ],
+        { stdio: "pipe" }
+      );
+    };
+    const run = (arg: string) =>
+      spawnSync(process.execPath, [join(prefix, "bin", "motion-render"), arg], {
+        encoding: "utf8",
+      });
+
+    install(old);
+    expect(run("--version").stdout.trim()).toBe(version);
+    expect(run("docs").status).toBe(2);
+
+    install(join(SKILLS, "motion-render"));
+    expect(run("--version").stdout.trim()).toBe(version);
+    const docs = run("docs");
+    expect(docs.status, docs.stderr).toBe(0);
+    expect(docs.stdout).toBe(`${realpathSync(join(SKILLS, "motion-render"))}\n`);
+  }, 60_000);
 });

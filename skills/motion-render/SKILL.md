@@ -36,13 +36,20 @@ metadata:
 プラグインが `motion-render` を用意するので、利用者は何もしなくてよい。skills CLI などでスキルだけを入れた場合は、
 このスキルのフォルダ（この SKILL.md があるフォルダ。以下 `<skill>`）から入れる。
 
-1. `motion-render --version` を実行し、`<skill>/package.json` の `version` と比べる。同じなら次へ
-2. コマンドが無い、版が違う、またはエラーで止まる（`ERR_MODULE_NOT_FOUND`、`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING` など）ときは、
-   次の 2 つを順に実行する。スキルを更新すると `<skill>` の中の依存が消え、スキルのフォルダを移すとリンクが切れるが、
-   どちらもこの 2 つで入れ直せる（前に入れた `motion-render` は上書きされる。`--force` は要らない）
+1. 次の 2 つを確かめる。両方そろえば次へ
+   - `motion-render --version` が `<skill>/package.json` の `version` と同じ
+   - `motion-render docs` が成功し、`<skill>` の実体パス（`cd "<skill>" && pwd -P` の出力）と同じフォルダを 1 行で出す。
+     版が同じでも、`docs` を持たない前のコマンドが残っていれば失敗し、別の場所のスキルを指すリンクなら別のフォルダを出す
+2. コマンドが無い、版が違う、`docs` が失敗するか別のフォルダを出す、またはエラーで止まる（`ERR_MODULE_NOT_FOUND`、
+   `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING` など）ときは、版が同じでも次の 2 つを順に実行する。
+   スキルを更新すると `<skill>` の中の依存が消え、スキルのフォルダを移すとリンクが切れるが、
+   どちらもこの 2 つで入れ直せる（前に入れた `motion-render` は、同じ版でも上書きされる。`--force` は要らない）
    1. `cd "<skill>" && npm ci --omit=dev --ignore-scripts`: `<skill>` の中に依存を入れる。ffmpeg は初回の書き出しで取得する
    2. `npm install -g "<skill>"`: `<skill>` へのリンクとして `motion-render` を置く。Node は `node_modules` の中の
       `.ts` を実行しないので、コピーで入れる方法（`--install-links` など）は使えない
+
+   入れ直したら、1 をもう一度確かめる。それでも `docs` が別のフォルダを出すなら、PATH の前の方に別の `motion-render` がある。
+   `command -v motion-render` の場所を利用者に伝える（版が同じで `docs` が成功していれば、そのまま進めてよい）。
 
    npm のレジストリへの通信か書き込みの権限が無くて失敗したら、表示を利用者に伝える。Claude Code なら、
    プラグインとして入れ直す方法も案内する（README の「インストール」。それで追加の作業は要らなくなる）。
