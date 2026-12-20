@@ -1,17 +1,30 @@
-// The plugin has two skills on one CLI: /motion-render (a plain explainer in one pass) and
-// /motion-render:rich (beat-synced). Both guides point into each other's sections and into
-// html-film.md by name, so a renamed section or command would leave them pointing at nothing.
+// Two skills on one CLI: motion-render (a plain explainer in one pass) and motion-render-rich
+// (beat-synced). Each is an Agent Skill that an installer may put anywhere on its own, so neither
+// reaches into the other's folder: rich finds motion-render's guides with `motion-render docs`.
+// Both guides point into each other's sections and into html-film.md by name, so a renamed section
+// or command would leave them pointing at nothing.
 import { describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  symlinkSync,
+} from "node:fs";
 import { join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { tempDir } from "./helpers.ts";
 
-const SKILLS = join(import.meta.dirname, "..", "skills");
+const ROOT = join(import.meta.dirname, "..");
+const SKILLS = join(ROOT, "skills");
 const PLAIN = readFileSync(join(SKILLS, "motion-render", "SKILL.md"), "utf8");
-const RICH = readFileSync(join(SKILLS, "rich", "SKILL.md"), "utf8");
+const RICH = readFileSync(join(SKILLS, "motion-render-rich", "SKILL.md"), "utf8");
 const FILM = readFileSync(join(SKILLS, "motion-render", "references", "html-film.md"), "utf8");
 const CLI = join(SKILLS, "motion-render", "scripts", "cli.ts");
+// Every folder of skills/ with a SKILL.md: what the skills CLI offers to install.
+const ALL = readdirSync(SKILLS).filter((d) => existsSync(join(SKILLS, d, "SKILL.md")));
 
 // Headings, and the bold labels that open a paragraph (**語りの決まり:**), which the guides also name.
 const headings = (md: string): string[] => [
@@ -33,27 +46,42 @@ function sectionsNamed(md: string, marker: string): string[] {
 
 const missing = (md: string, names: string[]): string[] => names.filter((n) => !hasSection(md, n));
 
-function frontmatter(md: string): Record<string, string> {
+interface Frontmatter {
+  fields: Record<string, string>; // top-level keys; a map's own line has an empty value
+  maps: Record<string, Record<string, string>>; // the indented "key: value" lines under a key
+}
+
+const unquote = (v: string): string => v.replace(/^"(.*)"$/, "$1");
+
+// The flat YAML the skills use: top-level "key: value", and one level of "  key: value" maps.
+function frontmatter(md: string): Frontmatter {
   const block = /^---\n([\s\S]*?)\n---/.exec(md)?.[1] ?? "";
-  return Object.fromEntries(
-    block.split("\n").map((line) => {
-      const at = line.indexOf(":");
-      return [line.slice(0, at).trim(), line.slice(at + 1).trim()];
-    })
-  );
+  const fm: Frontmatter = { fields: {}, maps: {} };
+  let last = "";
+  for (const line of block.split("\n")) {
+    const at = line.indexOf(":");
+    const key = line.slice(0, at).trim(),
+      value = unquote(line.slice(at + 1).trim());
+    if (/^\s/.test(line)) (fm.maps[last] ??= {})[key] = value;
+    else fm.fields[(last = key)] = value;
+  }
+  return fm;
 }
 
 const usage = (): string => execFileSync(process.execPath, [CLI, "--help"], { encoding: "utf8" });
+const packageVersion = (file: string): string =>
+  JSON.parse(readFileSync(join(ROOT, file), "utf8")).version;
 
 describe("the two skills", () => {
-  it("are named after their folders, so the plugin offers /motion-render and /motion-render:rich", () => {
-    expect(frontmatter(PLAIN).name).toBe("motion-render");
-    expect(frontmatter(RICH).name).toBe("rich");
+  it("are named after their folders, so the plugin offers /motion-render and /motion-render:motion-render-rich", () => {
+    expect(ALL.sort()).toEqual(["motion-render", "motion-render-rich"]);
+    expect(frontmatter(PLAIN).fields.name).toBe("motion-render");
+    expect(frontmatter(RICH).fields.name).toBe("motion-render-rich");
   });
 
   it("each send the other's requests to the other", () => {
-    expect(frontmatter(PLAIN).description).toMatch(/\/motion-render:rich を使う/);
-    expect(frontmatter(RICH).description).toMatch(/\/motion-render を使う/);
+    expect(frontmatter(PLAIN).fields.description).toMatch(/motion-render-rich スキルを使う/);
+    expect(frontmatter(RICH).fields.description).toMatch(/motion-render スキルを使う/);
   });
 
   it("point only at sections that exist in html-film.md", () => {
@@ -66,8 +94,8 @@ describe("the two skills", () => {
     const fromRich = sectionsNamed(RICH, "<base>/SKILL.md");
     expect(fromRich).toContain("0. 準備");
     expect(missing(PLAIN, fromRich)).toEqual([]);
-    expect(missing(PLAIN, sectionsNamed(RICH, "`/motion-render` の"))).toEqual([]);
-    expect(missing(RICH, sectionsNamed(FILM, "skills/rich/SKILL.md"))).toEqual([]);
+    expect(missing(PLAIN, sectionsNamed(RICH, "motion-render スキルの"))).toEqual([]);
+    expect(missing(RICH, sectionsNamed(FILM, "motion-render-rich スキルの"))).toEqual([]);
   });
 
   it("point only at their own sections when they say 下の", () => {
@@ -89,6 +117,80 @@ describe("the two skills", () => {
   it("keep the beat-sync fields out of the plain script.json", () => {
     const shape = /```json\n([\s\S]*?)```/.exec(PLAIN)?.[1] ?? "";
     expect(shape).not.toMatch(/"bpm"|"section"|"score"/);
+  });
+});
+
+describe("the Agent Skills format", () => {
+  // The frontmatter keys the Agent Skills specification allows; skills-ref rejects any other.
+  const ALLOWED = ["name", "description", "license", "compatibility", "metadata", "allowed-tools"];
+
+  it.each(ALL)("%s has only the specification's keys, within their limits", (dir) => {
+    const { fields, maps } = frontmatter(readFileSync(join(SKILLS, dir, "SKILL.md"), "utf8"));
+    expect(Object.keys(fields).filter((k) => !ALLOWED.includes(k))).toEqual([]);
+    expect(fields.name).toBe(dir);
+    expect(fields.name).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
+    expect(fields.name!.length).toBeLessThanOrEqual(64);
+    expect(fields.description!.length).toBeGreaterThan(0);
+    expect(fields.description!.length).toBeLessThanOrEqual(1024);
+    expect((fields.compatibility ?? "").length).toBeLessThanOrEqual(500);
+    // metadata is a map of strings, and nothing else is a map
+    expect(Object.keys(maps).filter((k) => k !== "metadata")).toEqual([]);
+    expect(fields.metadata ?? "").toBe("");
+  });
+
+  // The paths a guide names inside its own skill: relative Markdown links, and `<skill>/…`,
+  // `references/…` and `scripts/…` in backquotes. motion-render-rich names motion-render's
+  // references through <base> instead (below).
+  function ownPaths(md: string): string[] {
+    const links = [...md.matchAll(/\]\(([^)#]+)\)/g)].map((m) => m[1]!);
+    const quoted = [...md.matchAll(/`(<skill>\/[^`]+|(?:references|scripts)\/[^`\s]+)`/g)].map(
+      (m) => m[1]!.replace(/^<skill>\//, "")
+    );
+    return [...links, ...quoted].filter((p) => !/^[a-z]+:/.test(p));
+  }
+
+  it.each(ALL)("%s works copied on its own, with nothing outside its folder", (dir) => {
+    const alone = join(tempDir(), dir);
+    cpSync(join(SKILLS, dir), alone, { recursive: true });
+    const md = readFileSync(join(alone, "SKILL.md"), "utf8");
+    expect(md).not.toMatch(/Base directory|\.\.\//);
+    const paths =
+      dir === "motion-render"
+        ? ownPaths(md)
+        : ownPaths(md).filter((p) => !p.startsWith("references/"));
+    expect(paths.filter((p) => !existsSync(join(alone, p)))).toEqual([]);
+  });
+
+  it("names, in motion-render-rich and html-film.md, only files that motion-render docs' folder has", () => {
+    const base = execFileSync(process.execPath, [CLI, "docs"], { encoding: "utf8" }).trim();
+    const named = [...`${RICH}\n${FILM}`.matchAll(/<base>\/([\w./-]+[\w])/g)].map((m) => m[1]!);
+    expect(named).toContain("references/pipeline.md");
+    expect(named.filter((p) => !existsSync(join(base, p)))).toEqual([]);
+    // rich's references/… are <base>/references/… (its own folder has none)
+    const quoted = [...RICH.matchAll(/(?<!<base>\/)`?references\/([\w.-]+\.md)/g)].map(
+      (m) => m[1]!
+    );
+    expect(quoted.filter((f) => !existsSync(join(base, "references", f)))).toEqual([]);
+  });
+
+  it("gives motion-render-rich the version of the command it was written for", () => {
+    const version = frontmatter(RICH).maps.metadata?.version;
+    expect(version).toBe(packageVersion("skills/motion-render/package.json"));
+    expect(version).toBe(packageVersion("package.json"));
+    expect(version).toBe(packageVersion(".claude-plugin/plugin.json"));
+  });
+});
+
+describe("the Claude Code plugin", () => {
+  // /motion-render:rich, the name the plugin gave the rich skill before it was motion-render-rich.
+  it("keeps /motion-render:rich as a command that hands its arguments to motion-render-rich", () => {
+    const md = readFileSync(join(ROOT, "commands", "rich.md"), "utf8");
+    const { fields } = frontmatter(md);
+    expect(fields["disable-model-invocation"]).toBe("true");
+    expect(fields["argument-hint"]).toBe(frontmatter(RICH).maps.metadata?.["argument-hint"]);
+    const body = md.replace(/^---\n[\s\S]*?\n---\n/, "");
+    expect(body).toMatch(/motion-render-rich スキル/);
+    expect(body).toContain("$ARGUMENTS");
   });
 });
 

@@ -1,13 +1,16 @@
 ---
-name: rich
-description: テーマを渡されたら、それを見せるアニメーション動画を HTML（利用者が指定すれば Claude Motion）で作り、ナレーション（Gemini TTS）と、映像の山場に合わせて組み立てた BGM（Lyria）を付け、場面の動きを拍に乗せ、山場ではドラムの一打ごとに映像が応える音ハメを入れて MP4 にする。立体の映像や、書き出し前の批評役による見直しも使う。アニメーションに合わせた効果音（ElevenLabs）も付けられる。「/motion-render:rich 〇〇」と呼ばれたとき、または音ハメ・宣伝動画・凝った演出・豪華な動画を頼まれたときに使う。指定の無い説明動画は /motion-render を使う。
-argument-hint: "<動画のテーマ。長さ・出力先などの指定があれば一緒に>"
+name: motion-render-rich
+description: テーマを渡されたら、それを見せるアニメーション動画を HTML（利用者が指定すれば Claude Motion）で作り、ナレーション（Gemini TTS）と、映像の山場に合わせて組み立てた BGM（Lyria）を付け、場面の動きを拍に乗せ、山場ではドラムの一打ごとに映像が応える音ハメを入れて MP4 にする。立体の映像や、書き出し前の批評役による見直しも使う。アニメーションに合わせた効果音（ElevenLabs）も付けられる。motion-render-rich と名指しされたとき、または音ハメ・宣伝動画・凝った演出・豪華な動画を頼まれたときに使う。指定の無い説明動画は motion-render スキルを使う。
+compatibility: motion-render スキルが入れる motion-render コマンドと、その要件（Node.js 22.18 以上、GEMINI_API_KEY、描画を sandbox の外で動かす設定）が要る。曲の候補を作るたびに Lyria の課金がある（lyria-4 で 4 本 0.40 ドル）。
+metadata:
+  argument-hint: "<動画のテーマ。長さ・出力先などの指定があれば一緒に>"
+  version: "1.7.0"
 ---
 
 # Motion Render Rich
 
-`/motion-render:rich <テーマ>` の一言で、テーマを見せるアニメーション動画を作り、山場に合わせて組み立てた曲と音ハメを付けて MP4 にする。
-作るのに 1 時間前後かかる（素直な説明動画を約 10 分で作る `/motion-render` の 7〜10 倍）。
+テーマを 1 つ渡されたら、それを見せるアニメーション動画を作り、山場に合わせて組み立てた曲と音ハメを付けて MP4 にする。
+作るのに 1 時間前後かかる（素直な説明動画を約 10 分で作る motion-render スキルの 7〜10 倍）。
 
 **ナレーションと BGM は必ず付ける。** 音のない動画は作らない。効果音は `ELEVENLABS_API_KEY` があるときだけ付ける（下の「効果音」）。
 
@@ -23,9 +26,10 @@ argument-hint: "<動画のテーマ。長さ・出力先などの指定があれ
 一打ごとの反応は html の映像でしか書けないので、新しく作る動画は html の映像で作る。
 Claude Motion を使うのは、利用者が Motion を指定したときと、既存の Motion の動画を MP4 にするときだけ（下の「Motion で作るとき」）。
 
-音ハメや凝った演出の指定が無い説明動画（平面の図解と一定の音量の BGM）は、`/motion-render` で作る。
+音ハメや凝った演出の指定が無い説明動画（平面の図解と一定の音量の BGM）は、motion-render スキルで作る。
 
-コマンドと映像の書き方は、隣の `motion-render` スキルのフォルダにある（Claude に渡される "Base directory for this skill" を `<skill>` として、`<skill>/../motion-render`。以下 `<base>`）。
+コマンドと映像の書き方は、`motion-render` コマンドと一緒に入る motion-render スキルの手引きにある。
+そのフォルダは `motion-render docs` が 1 行で出す（以下 `<base>`）。2 つのスキルがどこに入っていても、この方法で見つかる。
 この手引きの `references/…` は `<base>/references/…` のこと。
 
 ## 決め方: 聞かずに決める
@@ -45,7 +49,12 @@ Claude Motion を使うのは、利用者が Motion を指定したときと、�
 
 ## 0. 準備（毎回、最初に確かめる）
 
-`<base>/SKILL.md` の「0. 準備」に従う（コマンドの版、API キー、sandbox の設定）。そこで言う `<skill>` は、ここでは `<base>` のこと。
+1. `motion-render docs` を実行し、出たフォルダを `<base>` とする。コマンドが無いかエラーで止まるときは、motion-render スキルの
+   「0. 準備」の 1・2 で入れてから実行し直す。motion-render スキルも入っていなければ、利用者に
+   `npx skills add umiyosh/motion-render --skill motion-render -g` で入れるよう（Claude Code ならプラグインとして入れるよう）案内して止まる
+2. `motion-render --version` を、このファイルの frontmatter の `metadata.version` と比べる。違えば、2 つのスキルを同じ版に
+   そろえるよう案内する（`npx skills update -g`）。違う版のコマンドでは、曲の候補の作り直し（課金される）などの指示の意味がずれることがある
+3. 続けて `<base>/SKILL.md` の「0. 準備」の 3・4 に従う（API キー、sandbox の設定）
 
 ## 前提
 
@@ -100,7 +109,7 @@ Claude Motion を使うのは、利用者が Motion を指定したときと、�
 ## 手順
 
 待ち時間を作らない順に進める。API を待つ工程（曲の候補・効果音）は Bash の `run_in_background` で裏に回し、
-その間に Claude は書き続ける（工程のつながりは [references/pipeline.md](../motion-render/references/pipeline.md)）。
+その間に Claude は書き続ける（工程のつながりは `<base>/references/pipeline.md`）。
 
 ### 1. 原稿と山場を決める
 
@@ -143,7 +152,7 @@ motion-render narrate <work>
 
 ### 3. 狙いと絵コンテを書く
 
-[references/html-film.md](../motion-render/references/html-film.md) を読む（特に「演出」と「音ハメ」の節）。`motion-render kit <work>` で
+`<base>/references/html-film.md` を読む（特に「演出」と「音ハメ」の節）。`motion-render kit <work>` で
 `<work>/film/` にプレーヤー・部品・フォント・GSAP・場面の秒数を置き、2 つのファイルを書く。
 絵コンテは、映像を書く前に批評役に読ませる（手順 4）。狙いを分けるのは、批評役が初めて見る人として読めるようにするため。
 
@@ -434,7 +443,7 @@ Claude Motion で作る映像では、タイトルの場面に手で小さく入
    4. `motion-render check <work>/film` を `layout ok` まで直す（直すのは Motion の場面。直したら 2・3 で取り直す）
    5. `motion-render stills` で全場面を見てから `motion-render build <work>`
 
-Motion の動画を、音ハメ無しで MP4 にするだけのときは、`/motion-render` の「Claude Motion で作るとき」で作る。
+Motion の動画を、音ハメ無しで MP4 にするだけのときは、motion-render スキルの「Claude Motion で作るとき」で作る。
 
 ## ファイル
 

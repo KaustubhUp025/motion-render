@@ -5,7 +5,10 @@
 // narration and the BGM are silent WAVs written here, and the API keys are taken out of the
 // commands' environment.
 //
-//   node scripts/standalone-smoke.mjs <skill dir> <motion-render command>
+//   node scripts/standalone-smoke.mjs <skill dir> <motion-render command> [<rich skill dir>]
+//
+// With the motion-render-rich skill's folder, it also checks that every <base>/… file that skill names
+// is in the folder `motion-render docs` printed, and that the skill reaches nothing outside itself.
 import {
   existsSync,
   mkdirSync,
@@ -20,9 +23,11 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
-const [skill, bin] = process.argv.slice(2);
+const [skill, bin, rich] = process.argv.slice(2);
 if (!skill || !bin) {
-  console.error("usage: node scripts/standalone-smoke.mjs <skill dir> <motion-render command>");
+  console.error(
+    "usage: node scripts/standalone-smoke.mjs <skill dir> <motion-render command> [<rich skill dir>]"
+  );
   process.exit(2);
 }
 
@@ -79,6 +84,15 @@ if (docs !== `${realpathSync(skill)}\n`) fail(`docs printed ${JSON.stringify(doc
 for (const file of ["SKILL.md", "references/html-film.md", "references/pipeline.md"])
   if (!existsSync(join(docs.trim(), file))) fail(`docs' folder has no ${file}`);
 
+if (rich) {
+  const md = readFileSync(join(rich, "SKILL.md"), "utf8");
+  if (/\.\.\/|Base directory/.test(md)) fail(`${rich}/SKILL.md reaches outside its folder`);
+  const named = [...md.matchAll(/<base>\/([\w./-]+[\w])/g)].map((m) => m[1]);
+  if (!named.length) fail(`${rich}/SKILL.md names no <base>/… file`);
+  for (const file of named)
+    if (!existsSync(join(docs.trim(), file))) fail(`docs' folder has no ${file}`);
+}
+
 const work = join(mkdtempSync(join(tmpdir(), "mr-smoke-")), "film-test");
 mkdirSync(join(work, "audio"), { recursive: true });
 writeFileSync(
@@ -119,4 +133,6 @@ const probe = spawnSync(ffmpeg(), ["-hide_banner", "-i", mp4], { encoding: "utf8
 for (const kind of ["Video", "Audio"])
   if (!new RegExp(`Stream #0:\\d+.*: ${kind}:`).test(probe)) fail(`${mp4} has no ${kind} stream`);
 
-console.log(`standalone-smoke: ok (motion-render ${version}, ${docs.trim()}, ${mp4})`);
+console.log(
+  `standalone-smoke: ok (motion-render ${version}, ${docs.trim()}${rich ? `, ${rich}` : ""}, ${mp4})`
+);

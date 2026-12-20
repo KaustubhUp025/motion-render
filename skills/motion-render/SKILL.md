@@ -1,12 +1,14 @@
 ---
 name: motion-render
-description: テーマを渡されたら、それを説明する平面の図解アニメ（カード・ラベル・番号付きの流れ）を HTML で作り、ナレーション（Gemini TTS）と一定の音量の BGM（Lyria）を付けて、質問も見直しも挟まずに 1 回の書き出しで MP4 にする。アニメーションに合わせた効果音（ElevenLabs）も付けられる。「〇〇を説明する動画を作って」「〇〇の紹介動画」「/motion-render 〇〇」、既存の Claude Motion の動画を MP4 にしたいときに使う。音ハメ・宣伝動画・凝った演出を頼まれたときは /motion-render:rich を使う。
-argument-hint: "<動画のテーマ。長さ・出力先などの指定があれば一緒に>"
+description: テーマを渡されたら、それを説明する平面の図解アニメ（カード・ラベル・番号付きの流れ）を HTML で作り、ナレーション（Gemini TTS）と一定の音量の BGM（Lyria）を付けて、質問も見直しも挟まずに 1 回の書き出しで MP4 にする。アニメーションに合わせた効果音（ElevenLabs）も付けられる。「〇〇を説明する動画を作って」「〇〇の紹介動画」「motion-render で〇〇」、既存の Claude Motion の動画を MP4 にしたいときに使う。音ハメ・宣伝動画・凝った演出を頼まれたときは motion-render-rich スキルを使う。
+compatibility: Node.js 22.18 以上と npm が要る。初回は npm のレジストリから依存を入れ、初回の描画で Chromium（約 210 MB）と ffmpeg を取得する。narrate と bgm は GEMINI_API_KEY と Gemini API への通信を、sfx は ELEVENLABS_API_KEY を使う。描画の Chromium は、エージェントの sandbox の外で動かす必要がある。
+metadata:
+  argument-hint: "<動画のテーマ。長さ・出力先などの指定があれば一緒に>"
 ---
 
 # Motion Render
 
-`/motion-render <テーマ>` の一言で、テーマを説明する平面の図解アニメを作り、ナレーションと BGM を付けて MP4 にする。
+テーマを 1 つ渡されたら、それを説明する平面の図解アニメを作り、ナレーションと BGM を付けて MP4 にする。
 1 つの仕組みを 1 分前後で説明する依頼を、約 10 分で仕上げる。
 
 - **ナレーションと BGM は必ず付ける。** BGM は 1 曲を一定の小さな音量で敷く。効果音は `ELEVENLABS_API_KEY` があるときだけ付ける
@@ -14,7 +16,7 @@ argument-hint: "<動画のテーマ。長さ・出力先などの指定があれ
   書き出し前の `preview` と批評役の見直し、書き出し後の同期の測定
 - 書き出しは 1 回だけ。`check` を `layout ok` まで直したら書き出し、報告する
 
-利用者が音ハメ・宣伝動画・凝った演出を求めたら、このスキルではなく `/motion-render:rich` を使う。
+利用者が音ハメ・宣伝動画・凝った演出を求めたら、このスキルではなく motion-render-rich スキルを使う。
 
 ## 決め方: 聞かずに決める
 
@@ -32,7 +34,7 @@ argument-hint: "<動画のテーマ。長さ・出力先などの指定があれ
 
 このスキルは、描画と合成を `motion-render` コマンドで行う。Claude Code のプラグインとして入れた場合は、
 プラグインが `motion-render` を用意するので、利用者は何もしなくてよい。skills CLI などでスキルだけを入れた場合は、
-このスキルのディレクトリ（Claude に渡される "Base directory for this skill"。以下 `<skill>`）から入れる。
+このスキルのフォルダ（この SKILL.md があるフォルダ。以下 `<skill>`）から入れる。
 
 1. `motion-render --version` を実行し、`<skill>/package.json` の `version` と比べる。同じなら次へ
 2. コマンドが無い、版が違う、またはエラーで止まる（`ERR_MODULE_NOT_FOUND`、`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING` など）ときは、
@@ -87,7 +89,7 @@ argument-hint: "<動画のテーマ。長さ・出力先などの指定があれ
 }
 ```
 
-- **`bpm`・`section`・`score` は書かない。** これらがあると、コマンドが音ハメの流れ（`/motion-render:rich` の、曲の候補 4 本と並べ替え）で動く
+- **`bpm`・`section`・`score` は書かない。** これらがあると、コマンドが音ハメの流れ（motion-render-rich スキルの、曲の候補 4 本と並べ替え）で動く
 - `id` は英小文字・数字・`-`。`bgm`・`score`・`mix`・`hits`・`sfx` は使えない
 - `narration` は TTS に読ませる文。英語の固有名詞・略語はカタカナで書く（`GitHub Actions` → `ギットハブアクションズ`）。画面の文字は元の表記のまま
 - 任意: `bgmModel`（既定 `lyria-4`。`lyria-3.5` などを書けばそのモデルで作る）・`voice`（既定 `Kore`）・`speed`（既定 1.1）・`bgmVolume`（既定 0.15）・`sfxVolume`・`sfxCredit`（既定 true。効果音の表記を自動で描く）・`lead`・`tail`・`endHold`、場面ごとの `sfx`（下の「効果音」）。既定のままなら書かない
@@ -238,7 +240,7 @@ Claude Motion で作る映像では、タイトルの場面に手で小さく入
 - `scripts/audio.ts`: Gemini TTS の呼び出し（90 秒の上限と再試行付き）、音声の合成
 - `scripts/music.ts`: Lyria の呼び出し（300 秒の上限。混雑（HTTP 429）で待つとき以外は再試行しない）、同じ指示文の曲の再利用、曲の候補
 - `scripts/busy.ts`: 混雑（HTTP 429）の応答で、指定された時間を待ってから送り直す処理（ナレーション・BGM・効果音が共通で使う）
-- `scripts/score.ts`: 曲の候補を小節ごとに測った表、選んだ小節の並べ替えと書き出し、山場の点検（`score`。`/motion-render:rich` が使う）
+- `scripts/score.ts`: 曲の候補を小節ごとに測った表、選んだ小節の並べ替えと書き出し、山場の点検（`score`。motion-render-rich スキルが使う）
 - `scripts/signal.ts`・`scripts/tempo.ts`・`scripts/hits.ts`: 音の読み込み、テンポと小節の頭、16 分音符ごとの打音の検出
 - `scripts/sync.ts`: 語り・山場・一打の同期を、MP4 か、必要なコマだけを描いて測る（`sync`・`preview`）
 - `scripts/sfx.ts`: ElevenLabs による効果音の生成（`sfx`）、音量の測定とそろえ方、試聴用ファイル
@@ -249,6 +251,6 @@ Claude Motion で作る映像では、タイトルの場面に手で小さく入
 - `scripts/layout.ts`・`scripts/snapshot.js`・`scripts/repeat.ts`: html の映像の確認（配置、短すぎる文字、巻き戻しで変わる絵。`check`。`stills`・`build` も実行する）
 - `scripts/steps.ts`: 各コマンドの開始と終了を `<work>/steps.jsonl` に残し、工程ごとの時間の表にする（`times`）
 - `references/html-film.md`: html の映像の書き方、音ハメの演出と書き方、配置の決まり、部品、場面を分けて書くときの決まり
-- `references/pipeline.md`: `/motion-render:rich` の工程のつながり（何を待ち、何を裏で動かすか）と、工程を足すときの決まり
+- `references/pipeline.md`: motion-render-rich スキルの工程のつながり（何を待ち、何を裏で動かすか）と、工程を足すときの決まり
 - `scripts/json.ts`: ファイル・API・プレーヤーから来る JSON を、形を確かめながら読む
 - `scripts/store.ts`: Motion の store（ArtifactData の保存先）を映像データのフォルダに展開する（`prepare`）

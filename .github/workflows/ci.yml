@@ -45,6 +45,26 @@ jobs:
       - name: TypeScript quality baseline gate
         run: make lint-quality-ts
 
+  skills-ref:
+    # Each skill copied on its own, checked by the Agent Skills reference validator (pinned commit).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install skills-ref
+        run: pip install "git+https://github.com/agentskills/agentskills@83021e2be457a9b6679148719c1f6074f0ad975e#subdirectory=skills-ref"
+      - name: Validate the skills
+        run: make skills-validate
+
   standalone-skill:
     # The skill installed on its own, as an agent without the Claude Code plugin installs it (README
     # "Install"): the skills CLI copies it, npm installs its dependencies in it and links it globally,
@@ -63,7 +83,7 @@ jobs:
         with:
           node-version: 22
       - name: Install the skills with the skills CLI
-        run: HOME="$RUNNER_TEMP/home" DO_NOT_TRACK=1 npx -y skills@1.11.0 add "$GITHUB_WORKSPACE" --skill motion-render -a codex -g -y --no-telemetry
+        run: HOME="$RUNNER_TEMP/home" DO_NOT_TRACK=1 npx -y skills@1.11.0 add "$GITHUB_WORKSPACE" --skill motion-render motion-render-rich -a codex -g -y --no-telemetry
       - name: Install the motion-render command from the skill
         run: |
           skill="$RUNNER_TEMP/home/.agents/skills/motion-render"
@@ -74,5 +94,5 @@ jobs:
       # The same AppArmor restriction as in node-suite: motion-render keeps Chromium's own sandbox on.
       - name: Allow the Chromium sandbox
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Version, guides folder and a build, without API keys
-        run: node scripts/standalone-smoke.mjs "$RUNNER_TEMP/home/.agents/skills/motion-render" "$RUNNER_TEMP/prefix/bin/motion-render"
+      - name: Version, guides folder, rich's references and a build, without API keys
+        run: node scripts/standalone-smoke.mjs "$RUNNER_TEMP/home/.agents/skills/motion-render" "$RUNNER_TEMP/prefix/bin/motion-render" "$RUNNER_TEMP/home/.agents/skills/motion-render-rich"

@@ -49,7 +49,7 @@ export function timingTable(t: Timing): string {
 }
 
 // Where the voice before each drop (and the scene with "stop") ends against the bar before it. When
-// the music stops in that bar, it must hold no voice (skills/rich/SKILL.md). Cutting the line does not
+// the music stops in that bar, it must hold no voice (the motion-render-rich skill). Cutting the line does not
 // clear it: the section moves a bar earlier with a shorter voice, and a new take speaks at its own
 // pace (#111). "stop" lays a whole bar out before the scene instead (gridScenes in work.ts).
 export function stopBarLines(t: Timing, script: Pick<Script, "lead">): string[] {
