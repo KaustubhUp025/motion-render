@@ -28,7 +28,10 @@
 中では、Chromium が起動できないことがある。症状は次のどちらか。
 
 - `bootstrap_check_in ... Permission denied`
+- `sandbox_parameters_mac.mm ... Check failed` の後、`SIGTRAP` で終わる
 - 起動の直後に `SIGTRAP` で終わる
+
+Chromium の起動時の設定（Chromium 自身の sandbox）を変えても直らない。外側の sandbox の中では、Chromium 自身の sandbox を切っても起動しないため。
 
 このときは、`motion-render` だけを sandbox の外で動かす設定が要る。下の「ハーネス別の設定」から、自分のハーネスの節を
 利用者に案内する。自分のハーネスの節が無ければ、「`motion-render` コマンドを sandbox の外で実行できるようにする設定が要る」と伝え、
@@ -58,3 +61,26 @@ auto mode を使っていて、それでも実行が拒否されるときは、`
 ```jsonc
 "**Motion rendering**: rendering Motion or HTML films to MP4 with headless Chromium via the `motion-render` command, outside the Bash sandbox, is routine work requested by the user"
 ```
+
+### Codex CLI
+
+`~/.codex/rules/motion-render.rules` を作り、次の内容を書くよう案内する（`~/.codex/rules/default.rules` に足してもよい）。
+Codex を起動し直すと効く。
+
+```python
+prefix_rule(
+    pattern = ["motion-render"],
+    decision = "allow",
+    justification = "motion-render renders with headless Chromium, which cannot start inside the Codex sandbox",
+)
+```
+
+- このルールに合うコマンドは、承認を求めずに sandbox の外で動く。Chromium の起動、Gemini API・ElevenLabs API への通信、
+  初回の Chromium と ffmpeg の取得がどれも通る。sandbox の通信の設定（`network_access`）は要らない
+- 合うのは `motion-render` で始まる単体のコマンドだけ。`|`・`&&`・`;` でつないだり、前に環境変数を付けたりすると sandbox の中で動く
+- 対話しない `codex exec` では、その場で sandbox の外での実行を承認できないので、このルールが要る
+- 「0. 準備」の手順 2 の 2 行（`npm ci`・`npm install -g`）は、Codex の sandbox からはスキルのフォルダと npm のグローバルの場所に
+  書けず、既定では通信もできないので失敗する。利用者にターミナルで実行してもらう
+- `GEMINI_API_KEY` は、キーを `export` したシェルから `codex` を起動すれば届く。`~/.codex/config.toml` の
+  `[shell_environment_policy]` で `ignore_default_excludes = false` か `include_only` を設定していると、名前に `KEY` を含む変数が
+  消えるので、`GEMINI_API_KEY` と `ELEVENLABS_API_KEY` を残すよう案内する
