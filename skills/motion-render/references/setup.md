@@ -64,7 +64,7 @@ auto mode を使っていて、それでも実行が拒否されるときは、`
 
 ### Codex CLI
 
-`~/.codex/rules/motion-render.rules` を作り、次の内容を書くよう案内する（`~/.codex/rules/default.rules` に足してもよい）。
+`~/.codex/rules/motion-render.rules` を作り、次の内容を書くよう案内する。ルールはこのファイルだけに書く（アンインストールではこのファイルを消すので、ほかのファイルに書くと許可が残る）。
 Codex を起動し直すと効く。
 
 ```python
@@ -77,10 +77,13 @@ prefix_rule(
 
 - このルールに合うコマンドは、承認を求めずに sandbox の外で動く。Chromium の起動、Gemini API・ElevenLabs API への通信、
   初回の Chromium と ffmpeg の取得がどれも通る。sandbox の通信の設定（`network_access`）は要らない
-- 合うのは `motion-render` で始まる単体のコマンドだけ。`|`・`&&`・`;` でつないだり、前に環境変数を付けたりすると sandbox の中で動く
+- このルールで sandbox の外で動く `motion-render` は、出力ファイルも sandbox の外で書く（`build` の MP4、`sheet` と `preview` の PNG とその隣の `.txt`）。出力先は作業フォルダの中のフォルダにする
+- `motion-render` は単体のコマンドとして実行する（パイプ・`&&`・`;`・リダイレクト・環境変数の前置を付けない）。Codex はパイプ・`&&`・`;` でつないだコマンドを区切りごとにルールと照らし合わせ、
+  リダイレクトや環境変数の前置を含むコマンドはルールと照らし合わせない。どちらも単体で実行したときと同じには動かないことがあり、確かめたのは単体で実行したときだけ
 - 対話しない `codex exec` では、その場で sandbox の外での実行を承認できないので、このルールが要る
 - 「0. 準備」の手順 2 の 2 行（`npm ci`・`npm install -g`）は、Codex の sandbox からはスキルのフォルダと npm のグローバルの場所に
   書けず、既定では通信もできないので失敗する。利用者にターミナルで実行してもらう
 - `GEMINI_API_KEY` は、キーを `export` したシェルから `codex` を起動すれば届く。`~/.codex/config.toml` の
-  `[shell_environment_policy]` で `ignore_default_excludes = false` か `include_only` を設定していると、名前に `KEY` を含む変数が
-  消えるので、`GEMINI_API_KEY` と `ELEVENLABS_API_KEY` を残すよう案内する
+  `[shell_environment_policy]` が次のどちらかに当たるとキーが届かないので、`GEMINI_API_KEY`（効果音を作るなら `ELEVENLABS_API_KEY` も）を残すよう案内する
+  - `ignore_default_excludes = false`: 名前に `KEY`・`SECRET`・`TOKEN` を含む変数が消える
+  - `include_only` を設定していて、その一覧に `GEMINI_API_KEY` が無い: 一覧に無い名前の変数はすべて消える

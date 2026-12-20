@@ -259,6 +259,17 @@ describe("the guides, for any agent harness", () => {
     expect(rules[1]).toEqual(rules[0]);
     expect(rules[2]).toEqual(rules[0]);
   });
+
+  // Deleting the one file named for uninstall must remove the permission, so no guide may
+  // suggest putting the rule anywhere else.
+  it("puts the Codex rule only in motion-render.rules", () => {
+    for (const file of ["skills/motion-render/references/setup.md", "README.md", "README.ja.md"]) {
+      const text = readFileSync(join(ROOT, file), "utf8");
+      const paths = [...text.matchAll(/~\/\.codex\/rules\/[\w.-]+/g)].map((m) => m[0]);
+      expect(paths.length, file).toBeGreaterThan(0);
+      expect(new Set(paths), file).toEqual(new Set(["~/.codex/rules/motion-render.rules"]));
+    }
+  });
 });
 
 describe("the Claude Code plugin", () => {
