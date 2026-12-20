@@ -236,10 +236,39 @@ describe("the guides, for any agent harness", () => {
   it("keeps the settings to give the user in setup.md, under a section per harness", () => {
     const setup = read(join("motion-render", "references", "setup.md"));
     expect(headings(setup)).toEqual(
-      expect.arrayContaining(["共通", "ハーネス別の設定", "Claude Code"])
+      expect.arrayContaining(["共通", "ハーネス別の設定", "Claude Code", "Codex CLI"])
     );
     expect(PLAIN).toContain("`<skill>/references/setup.md`");
     expect(RICH).toContain("`<base>/references/setup.md`");
+  });
+
+  // The Codex rule that runs motion-render outside the sandbox is written out in three places for
+  // three readers (the agent, and the two READMEs); a copy that drifts would leave one of them wrong.
+  it("gives the same Codex rule in setup.md and both READMEs", () => {
+    const rule = (file: string): string[] =>
+      [
+        ...readFileSync(join(ROOT, file), "utf8").matchAll(
+          /```python\n(prefix_rule\([\s\S]*?\))\n```/g
+        ),
+      ].map((m) => m[1]!);
+    const rules = ["skills/motion-render/references/setup.md", "README.md", "README.ja.md"].map(
+      rule
+    );
+    for (const found of rules) expect(found).toHaveLength(1);
+    expect(rules[0]![0]).toContain('pattern = ["motion-render"]');
+    expect(rules[1]).toEqual(rules[0]);
+    expect(rules[2]).toEqual(rules[0]);
+  });
+
+  // Deleting the one file named for uninstall must remove the permission, so no guide may
+  // suggest putting the rule anywhere else.
+  it("puts the Codex rule only in motion-render.rules", () => {
+    for (const file of ["skills/motion-render/references/setup.md", "README.md", "README.ja.md"]) {
+      const text = readFileSync(join(ROOT, file), "utf8");
+      const paths = [...text.matchAll(/~\/\.codex\/rules\/[\w.-]+/g)].map((m) => m[0]);
+      expect(paths.length, file).toBeGreaterThan(0);
+      expect(new Set(paths), file).toEqual(new Set(["~/.codex/rules/motion-render.rules"]));
+    }
   });
 });
 

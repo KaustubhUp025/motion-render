@@ -45,10 +45,11 @@ https://github.com/user-attachments/assets/eb1bf7e6-a880-4bbe-b575-7f4ec5c21672
 | エージェント                              | 入れ方                          | 呼び方（通常版 / rich 版）                                                                                                 | サブエージェント   | 画像の閲覧         | 設定                                                                  |
 | ----------------------------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | ------------------ | ------------------ | --------------------------------------------------------------------- |
 | Claude Code                               | プラグイン（推奨）か skills CLI | プラグイン: `/motion-render:motion-render` / `/motion-render:rich`<br>skills CLI: `/motion-render` / `/motion-render-rich` | あり               | あり               | [Claude Code](#claude-code)                                           |
+| Codex CLI（GPT-6.3 Astra）                | skills CLI（`-a codex`）        | `$motion-render` / `$motion-render-rich`                                                                                   | あり               | あり               | [Codex CLI](#codex-cli)                                               |
 | Agent Skills に対応したほかのエージェント | skills CLI                      | エージェントの呼び方に従う（スキルの名前は `motion-render` / `motion-render-rich`）                                        | エージェントによる | エージェントによる | [エージェントの機能が足りないとき](#エージェントの機能が足りないとき) |
 
 サブエージェントは、エージェントが別のエージェントに作業を渡して結果を受け取る機能です。rich 版の見直しに使います。無いエージェントでは、手順を入れ替えて同じ工程を踏みます。
-Claude Code 以外のエージェントでの動作は、まだ実機で確かめていません。
+Claude Code のほかに、Codex CLI と GPT-6.3 Astra で、通常版と rich 版を 1 本ずつ、頼んでから MP4 ができるまで実機で確かめています（[Codex CLI](#codex-cli)）。
 
 ## 必要なもの
 
@@ -58,6 +59,8 @@ Claude Code 以外のエージェントでの動作は、まだ実機で確か�
 | Gemini API キー          | ナレーションと BGM に使います。Google AI Studio で発行します（[発行の手順](docs/api-key.ja.md)）                                |
 | ElevenLabs API キー      | 任意。効果音に使います。月額プランなしの従量課金で作れます（[作成の手順](docs/elevenlabs-key.ja.md)）                           |
 | 通信                     | 初回に npm のレジストリ、Chromium の配布元、GitHub（ffmpeg）。動画を作るたびに Gemini API と、効果音を付けるなら ElevenLabs API |
+
+ナレーション・BGM・効果音は、エージェントのではなく Google と ElevenLabs の API を使います。エージェントへのログイン（Codex CLI なら OpenAI へのログイン）だけでは足りません。`narrate` と `bgm` には `GEMINI_API_KEY`、`sfx` には `ELEVENLABS_API_KEY` が別に要ります。
 
 Claude Code で使うときのプランの条件は [Claude Code](#claude-code) にあります。
 
@@ -174,6 +177,56 @@ Claude Code が自動で更新するのは、Anthropic 公式のマーケット�
 /plugin uninstall motion-render
 ```
 
+### Codex CLI
+
+macOS の Codex CLI 0.179 と GPT-6.3 Astra で確かめています。
+
+**インストール。** Codex 向けにスキルを入れ、インストールの手順 2（motion-render コマンド）をターミナルで実行します。Codex の sandbox からはスキルのフォルダにも npm のグローバルの場所にも書けないので、手順 2 はエージェントにはできません。
+
+```sh
+npx skills add umiyosh/motion-render -g -a codex
+```
+
+スキルは `~/.agents/skills` に入ります。
+
+**`motion-render` だけを sandbox の外で動かすルールを足す。** Codex の sandbox の中では、Chromium 自身の sandbox を切っても Chromium が起動しません。`~/.codex/rules/motion-render.rules` を作って次のルールを書き、Codex を起動し直します。ルールはこのファイルだけに書いてください。アンインストールではこのファイルを消すので、ほかのファイルに書くと許可が残ります。
+
+```python
+prefix_rule(
+    pattern = ["motion-render"],
+    decision = "allow",
+    justification = "motion-render renders with headless Chromium, which cannot start inside the Codex sandbox",
+)
+```
+
+ルールに合うコマンドは、確認なしで sandbox の外で動きます。描画、Gemini API・ElevenLabs API への通信、初回の Chromium と ffmpeg の取得がどれも通ります。sandbox の外で動くので、`motion-render` は出力ファイルも sandbox の外で書きます（`build` の MP4、`sheet` と `preview` の PNG とその隣の `.txt`）。出力先は作業フォルダの中のフォルダにしてください。`motion-render` は単体のコマンドとして実行します（パイプ・`&&`・`;`・リダイレクト・環境変数の前置を付けない）。Codex はパイプ・`&&`・`;` でつないだコマンドを区切りごとにルールと照らし合わせ、リダイレクトや環境変数の前置を含むコマンドはルールと照らし合わせません。どちらも単体で実行したときと同じには動かないことがあり、確かめたのは単体で実行したときだけです。`codex exec` は確認の求めをすべて断るので、このルールが無いと motion-render を動かせません。ルールは次で確かめられます。
+
+```sh
+codex execpolicy check -r ~/.codex/rules/motion-render.rules -- motion-render build film out.mp4
+```
+
+`"decision":"allow"` と出れば合っています。
+
+**API キー。** インストールの手順 3 のとおり `GEMINI_API_KEY`（と `ELEVENLABS_API_KEY`）を `export` し、そのシェルから `codex` を起動します。Codex は、実行するコマンドにそれらを渡します。
+
+**呼び方。** スキルを名指しします: `$motion-render <テーマ>`、`$motion-render-rich <テーマ>`。Codex はスキルの一覧を説明なしで持つので、名指ししない頼み方ではスキルが使われないことがあります。
+
+**実測した結果。** 30 秒の動画を効果音なしで 1 本ずつ、`codex exec` で頼んでから MP4 ができるまで動かしました。
+
+|                  | 通常版（`$motion-render`）                                                   | rich 版（`$motion-render-rich`）                                                                                                |
+| ---------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| 結果             | ナレーションと BGM 付きの 30 秒の MP4（1920×1080、30 fps）                   | ナレーションと、拍に合わせた BGM 付きの 30 秒の MP4（1920×1080、60 fps）。`sync: ok`                                            |
+| 全体の時間       | 約 3 分                                                                      | 約 8 分                                                                                                                         |
+| サブエージェント | 使わない（通常版には見直しが無い）                                           | 批評役の見直し 2 回を、会話の履歴を引き継がないサブエージェント（`fork_turns: "none"`）で行った。場面はエージェント自身が書いた |
+| 画像の閲覧       | エージェントが静止画を見た（`view_image`）                                   | エージェントが静止画を、仕上げの批評役が `sheet.png` を見た                                                                     |
+| 裏での実行       | 映像を書く間に `bgm` を動かした                                              | 映像を書く間に `bgm`（4 テイク）を動かした                                                                                      |
+| 音声を聴く       | できない。Codex には音声ファイルをモデルに聴かせる道具が無い。報告にそう出る | できない。`audio/score.wav` を聴けないので、山場の一打は `score` の測定（拍と音量）だけで確かめる。報告にそう出る               |
+| 費用             | 約 $0.12（BGM 1 曲と、2 回作ったナレーション）                               | 約 $0.41（BGM 4 テイクとナレーション）                                                                                          |
+
+**更新。** `npx skills update motion-render motion-render-rich -g` を実行し、インストールの手順 2 をもう一度ターミナルで実行します。
+
+**アンインストール。** `npm uninstall -g motion-render` と `npx skills remove motion-render motion-render-rich -g` を実行し、`~/.codex/rules/motion-render.rules` を消して、ルールが外れるよう Codex を起動し直します。
+
 ## 使い方
 
 - 長さ・出力先・雰囲気などは、続けて書けば反映されます（例:「30 秒で」「`~/Movies` に出して」「BGM はニュース風」）
@@ -249,7 +302,9 @@ Claude Code が自動で更新するのは、Anthropic 公式のマーケット�
 | 症状                                                                                                      | 原因と対処                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `bootstrap_check_in ... Permission denied` でブラウザが起動しない                                         | エージェントの sandbox の中で動いています。インストールの手順 4 と、[エージェント別の設定](#エージェント別の設定)を確認してください。`motion-render` は単体で実行する必要があります（`\| grep` や `&&` でつなぐと、外で動かす設定が効かないエージェントがあります）                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `sandbox_parameters_mac.mm ... Check failed` の後 `SIGTRAP` でブラウザが起動しない                        | Codex の sandbox の中で動いています（`bootstrap_check_in` と同じ原因）。[Codex CLI](#codex-cli) のルールを足し、`motion-render` を単体で実行してください                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `GEMINI_API_KEY is not set`                                                                               | インストールの手順 3 を確認し、エージェントを起動し直してください                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| シェルで `export` しているのに Codex CLI で `GEMINI_API_KEY is not set`                                   | Codex は、起動したときの環境だけをコマンドに渡します。キーのあるシェルから `codex` を起動してください（Dock や Finder から起動した Codex には届かないことがあります）。`~/.codex/config.toml` の `[shell_environment_policy]` では、2 つの設定がキーを消します。`ignore_default_excludes = false` は、名前に `KEY`・`SECRET`・`TOKEN` を含む変数を消します。`include_only` は一覧にある名前の変数だけを渡すので、一覧に `GEMINI_API_KEY`（効果音を作るなら `ELEVENLABS_API_KEY` も）を足してください                                                                                                                                                                                                                                          |
 | `ELEVENLABS_API_KEY is not set`                                                                           | 効果音のキーがありません。[作成の手順](docs/elevenlabs-key.ja.md)で作るか、効果音なしで作るようエージェントに伝えてください                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | 効果音の生成が `HTTP 401` などで失敗する                                                                  | キーで Sound Effects が許可されていないか、残高が足りません。エラーに続く理由を見て、ElevenLabs の Developers で確認してください                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `came back silent` で効果音の生成が止まる                                                                 | 3 回とも無音が返りました。`prompt` を具体的な音の説明に書き換えてやり直してください                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |

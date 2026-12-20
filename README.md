@@ -45,10 +45,11 @@ There are two skills: `motion-render` (the default), for a quick explainer, and 
 | Agent                                  | Install                            | Call (default / rich)                                                                                                  | Subagents            | Reads images         | Setup                                                             |
 | -------------------------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | -------------------- | -------------------- | ----------------------------------------------------------------- |
 | Claude Code                            | Plugin (recommended) or skills CLI | Plugin: `/motion-render:motion-render` / `/motion-render:rich`<br>skills CLI: `/motion-render` / `/motion-render-rich` | Yes                  | Yes                  | [Claude Code](#claude-code)                                       |
+| Codex CLI (GPT-6.3 Astra)              | skills CLI (`-a codex`)            | `$motion-render` / `$motion-render-rich`                                                                               | Yes                  | Yes                  | [Codex CLI](#codex-cli)                                           |
 | Other agents that support Agent Skills | skills CLI                         | However the agent calls skills (the names are `motion-render` / `motion-render-rich`)                                  | Depends on the agent | Depends on the agent | [When the agent lacks a feature](#when-the-agent-lacks-a-feature) |
 
 A subagent is another agent that the agent hands work to and gets the result back from. The rich version uses one for its reviews. Without one, the agent takes the same steps in a different order.
-The skills have not yet been tried on a real agent other than Claude Code.
+Besides Claude Code, the skills have been tried on Codex CLI with GPT-6.3 Astra: one film each with the default and the rich version, from the request to the MP4 ([Codex CLI](#codex-cli)).
 
 ## Requirements
 
@@ -58,6 +59,8 @@ The skills have not yet been tried on a real agent other than Claude Code.
 | Gemini API key                 | Used for narration and BGM. Create one in Google AI Studio ([step by step](docs/api-key.md))                                                           |
 | ElevenLabs API key             | Optional, for sound effects. Pay-as-you-go works without a subscription ([step by step](docs/elevenlabs-key.md))                                       |
 | Network                        | On first use: the npm registry, Chromium's download host and GitHub (ffmpeg). For each video: the Gemini API, and the ElevenLabs API for sound effects |
+
+Narration, BGM and sound effects use Google's and ElevenLabs' APIs, not the agent's. Signing in to the agent (for example to OpenAI in Codex CLI) is not enough: `narrate` and `bgm` need `GEMINI_API_KEY`, and `sfx` needs `ELEVENLABS_API_KEY`.
 
 The plans Claude Code needs are under [Claude Code](#claude-code).
 
@@ -174,6 +177,56 @@ From a shell, `claude plugin update motion-render@motion-render` does the same a
 /plugin uninstall motion-render
 ```
 
+### Codex CLI
+
+Tried with Codex CLI 0.179 and GPT-6.3 Astra on macOS.
+
+**Install.** Install the skills for Codex, then run step 2 of the install (the motion-render command) in a terminal. Codex's sandbox cannot write to the skill's folder or to npm's global folder, so the agent cannot do step 2 itself.
+
+```sh
+npx skills add umiyosh/motion-render -g -a codex
+```
+
+The skills go to `~/.agents/skills`.
+
+**Add a rule so that only `motion-render` runs outside the sandbox.** Chromium cannot start inside Codex's sandbox, even with Chromium's own sandbox turned off. Create `~/.codex/rules/motion-render.rules` with this rule, then restart Codex. Keep the rule in this file only: uninstalling deletes this file, so a copy elsewhere would keep the permission.
+
+```python
+prefix_rule(
+    pattern = ["motion-render"],
+    decision = "allow",
+    justification = "motion-render renders with headless Chromium, which cannot start inside the Codex sandbox",
+)
+```
+
+A command that matches runs outside the sandbox without asking, so rendering, the Gemini and ElevenLabs APIs, and the first-run downloads of Chromium and ffmpeg all go through. Because it runs outside the sandbox, `motion-render` also writes its output files there (the MP4 from `build`, the PNG from `sheet` and `preview` and the `.txt` next to it), so point the output at a folder inside your working folder. Run `motion-render` as a single command, with no pipe, `&&`, `;`, redirection or variable set in front: Codex checks each part of a command chained with `|`, `&&` or `;` against the rules on its own, and does not check a command with redirection or a variable in front at all, so either may not run as the single command does, and only the single command has been tried. `codex exec` rejects every approval request, so it cannot run motion-render without this rule. To check the rule:
+
+```sh
+codex execpolicy check -r ~/.codex/rules/motion-render.rules -- motion-render build film out.mp4
+```
+
+It prints `"decision":"allow"`.
+
+**API keys.** Export `GEMINI_API_KEY` (and `ELEVENLABS_API_KEY`) as in step 3 of the install, and start `codex` from a shell that has them. Codex passes them on to the commands it runs.
+
+**Call.** Name the skill: `$motion-render <theme>` or `$motion-render-rich <theme>`. Codex lists the skills without their descriptions, so a request that does not name one may not use it.
+
+**What was measured.** One 30-second film each, without sound effects, run with `codex exec` from the request to the MP4:
+
+|                           | Default (`$motion-render`)                                                                 | Rich (`$motion-render-rich`)                                                                                                                                         |
+| ------------------------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Result                    | A 30-second MP4 (1920×1080, 30 fps) with narration and BGM                                 | A 30-second MP4 (1920×1080, 60 fps) with narration and BGM cut to the beat, `sync: ok`                                                                               |
+| Whole run                 | About 3 minutes                                                                            | About 8 minutes                                                                                                                                                      |
+| Subagents                 | Not needed (the default has no reviews)                                                    | Both critic reviews ran in subagents started without the conversation's history (`fork_turns: "none"`). The agent wrote the scenes itself                            |
+| Reading images            | The agent looked at the still frames (`view_image`)                                        | The agent looked at the still frames, and the final critic at `sheet.png`                                                                                            |
+| Running in the background | `bgm` ran while the agent wrote the film                                                   | `bgm` (four takes) ran while the agent wrote the film                                                                                                                |
+| Listening to audio        | Not possible: Codex has no tool that lets the model hear an audio file. The report says so | Not possible: `audio/score.wav` is not listened to, so the hits on the drops are checked only by `score`'s measurements (the beat and the level). The report says so |
+| Cost                      | About $0.12 (one BGM, and the narration made twice)                                        | About $0.41 (four BGM takes and the narration)                                                                                                                       |
+
+**Update.** Run `npx skills update motion-render motion-render-rich -g`, then step 2 of the install again in a terminal.
+
+**Uninstall.** Run `npm uninstall -g motion-render` and `npx skills remove motion-render motion-render-rich -g`, delete `~/.codex/rules/motion-render.rules`, and restart Codex so that it drops the rule.
+
 ## Usage
 
 - Add length, output location or mood in the same request (e.g. "30 seconds", "save it to `~/Movies`", "news-style BGM")
@@ -249,7 +302,9 @@ Each video uses one work directory (`<work>`). Its layout and the `script.json` 
 | Symptom                                                                                                     | Cause and fix                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | The browser fails with `bootstrap_check_in ... Permission denied`                                           | It is running inside the agent's sandbox. Check step 4 of the install and [Agent settings](#agent-settings). `motion-render` must run on its own (in some agents, chaining it with `\| grep` or `&&` keeps the setting from applying)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| The browser fails with `sandbox_parameters_mac.mm ... Check failed`, then `SIGTRAP`                         | It is running inside Codex's sandbox (the same cause as `bootstrap_check_in`). Add the rule in [Codex CLI](#codex-cli) and run `motion-render` on its own                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `GEMINI_API_KEY is not set`                                                                                 | Check step 3 of the install and restart the agent                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `GEMINI_API_KEY is not set` in Codex CLI, though your shell exports it                                      | Codex passes on only the environment it was started with: start `codex` from a shell that has the key (Codex started from the Dock or Finder may not have it). Under `[shell_environment_policy]` in `~/.codex/config.toml`, two settings can drop it. `ignore_default_excludes = false` drops variables whose names contain `KEY`, `SECRET` or `TOKEN`. `include_only` passes on only the names it lists, so add `GEMINI_API_KEY` to it (and `ELEVENLABS_API_KEY` for sound effects)                                                                                                                                                                                                                                                                                                                                                                 |
 | `ELEVENLABS_API_KEY is not set`                                                                             | There is no key for sound effects. Create one ([step by step](docs/elevenlabs-key.md)) or ask the agent to make the video without sound effects                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | Sound effect generation fails with `HTTP 401` or similar                                                    | The key does not allow Sound Effects, or the balance has run out. Read the reason after the status and check Developers in ElevenLabs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Sound effect generation stops with `came back silent`                                                       | Silence came back three times. Rewrite the `prompt` as a more concrete sound and try again                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
