@@ -35,9 +35,17 @@ argument-hint: "<動画のテーマ。長さ・出力先などの指定があれ
 このスキルのディレクトリ（Claude に渡される "Base directory for this skill"。以下 `<skill>`）から入れる。
 
 1. `motion-render --version` を実行し、`<skill>/package.json` の `version` と比べる。同じなら次へ
-2. コマンドが無い、または版が違うときは `npm install -g "<skill>"` を実行する。権限や sandbox で失敗したら、
-   Claude Code のプラグインとして入れ直すよう案内する（README の「インストール」。それで追加の作業は要らなくなる）。
+2. コマンドが無い、版が違う、またはエラーで止まる（`ERR_MODULE_NOT_FOUND`、`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING` など）ときは、
+   次の 2 つを順に実行する。スキルを更新すると `<skill>` の中の依存が消え、スキルのフォルダを移すとリンクが切れるが、
+   どちらもこの 2 つで入れ直せる（前に入れた `motion-render` は上書きされる。`--force` は要らない）
+   1. `cd "<skill>" && npm ci --omit=dev --ignore-scripts`: `<skill>` の中に依存を入れる。ffmpeg は初回の書き出しで取得する
+   2. `npm install -g "<skill>"`: `<skill>` へのリンクとして `motion-render` を置く。Node は `node_modules` の中の
+      `.ts` を実行しないので、コピーで入れる方法（`--install-links` など）は使えない
+
+   npm のレジストリへの通信か書き込みの権限が無くて失敗したら、表示を利用者に伝える。Claude Code なら、
+   プラグインとして入れ直す方法も案内する（README の「インストール」。それで追加の作業は要らなくなる）。
    `Unknown file extension ".ts"` で止まるのは Node が 22.18 より古いため。Node の更新を案内する
+
 3. `GEMINI_API_KEY` が無いと `narrate`・`bgm` が止まる。止まったら、キーを Google AI Studio で発行して
    シェルの設定に `export GEMINI_API_KEY=...` を足し、Claude Code を起動し直すよう案内する。
    `test -n "$ELEVENLABS_API_KEY" && echo set` で効果音のキーの有無も見ておく（無ければ効果音を付けずに進める）

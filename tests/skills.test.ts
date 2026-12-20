@@ -2,9 +2,10 @@
 // /motion-render:rich (beat-synced). Both guides point into each other's sections and into
 // html-film.md by name, so a renamed section or command would leave them pointing at nothing.
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { tempDir } from "./helpers.ts";
 
 const SKILLS = join(import.meta.dirname, "..", "skills");
 const PLAIN = readFileSync(join(SKILLS, "motion-render", "SKILL.md"), "utf8");
@@ -88,5 +89,34 @@ describe("the two skills", () => {
   it("keep the beat-sync fields out of the plain script.json", () => {
     const shape = /```json\n([\s\S]*?)```/.exec(PLAIN)?.[1] ?? "";
     expect(shape).not.toMatch(/"bpm"|"section"|"score"/);
+  });
+});
+
+describe("motion-render docs", () => {
+  // The links `npm install -g <skill>` makes: lib/node_modules/motion-render -> <skill>, and
+  // bin/motion-render -> lib/node_modules/motion-render/scripts/cli.ts.
+  function globalLink(): string {
+    const prefix = tempDir();
+    mkdirSync(join(prefix, "lib", "node_modules"), { recursive: true });
+    mkdirSync(join(prefix, "bin"));
+    symlinkSync(
+      join(SKILLS, "motion-render"),
+      join(prefix, "lib", "node_modules", "motion-render")
+    );
+    const bin = join(prefix, "bin", "motion-render");
+    symlinkSync(join("..", "lib", "node_modules", "motion-render", "scripts", "cli.ts"), bin);
+    return bin;
+  }
+
+  it("prints only the real folder of the guides, one line, run directly or through the global link", () => {
+    const real = realpathSync(join(SKILLS, "motion-render"));
+    for (const cli of [CLI, globalLink()]) {
+      const r = spawnSync(process.execPath, [cli, "docs"], { encoding: "utf8" });
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stderr).toBe("");
+      expect(r.stdout).toBe(`${real}\n`);
+      for (const file of ["SKILL.md", "references/html-film.md", "references/pipeline.md"])
+        expect(existsSync(join(r.stdout.trim(), file)), file).toBe(true);
+    }
   });
 });
