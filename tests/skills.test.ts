@@ -16,7 +16,8 @@ import {
   chmodSync,
 } from "node:fs";
 import { delimiter, join } from "node:path";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
 import { tempDir } from "./helpers.ts";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -311,29 +312,47 @@ describe("motion-render docs", () => {
     return dir;
   }
 
+  // npm and the commands run asynchronously: a worker blocked in execFileSync for long misses
+  // Vitest's own messages ("Timeout calling onTaskUpdate") on a busy CI runner.
+  const run = promisify(execFile);
+
   // Step 2's `npm install -g "<skill>"`, into a prefix of its own.
-  function install(prefix: string, dir: string): void {
+  async function install(prefix: string, dir: string): Promise<void> {
     const args = ["install", "-g", "--prefix", prefix, "--offline", "--ignore-scripts"];
-    execFileSync("npm", [...args, "--no-audit", "--no-fund", dir], { stdio: "pipe" });
+    await run("npm", [...args, "--no-audit", "--no-fund", dir]);
+  }
+
+  interface Ran {
+    status: number;
+    stdout: string;
+    stderr: string;
   }
 
   // The bare `motion-render` the guides run: whichever the PATH finds first.
-  const bare = (path: string[], arg: string) =>
-    spawnSync("motion-render", [arg], {
-      encoding: "utf8",
-      env: { ...process.env, PATH: [...path, process.env.PATH ?? ""].join(delimiter) },
-    });
+  async function bare(path: string[], arg: string): Promise<Ran> {
+    const env = { ...process.env, PATH: [...path, process.env.PATH ?? ""].join(delimiter) };
+    try {
+      const { stdout, stderr } = await run("motion-render", [arg], { encoding: "utf8", env });
+      return { status: 0, stdout, stderr };
+    } catch (e: unknown) {
+      // execFile rejects on a non-zero exit, with the exit code and the output on the error
+      if (!(e instanceof Error && "code" in e && "stdout" in e && "stderr" in e)) throw e;
+      const text = (v: unknown): string => (typeof v === "string" ? v : "");
+      const status = typeof e.code === "number" ? e.code : -1;
+      return { status, stdout: text(e.stdout), stderr: text(e.stderr) };
+    }
+  }
 
-  it("replaces an older command of the same version in the same npm prefix, without --force", () => {
+  it("replaces an older command of the same version in the same npm prefix, without --force", async () => {
     const prefix = tempDir();
     const bin = join(prefix, "bin");
-    install(prefix, olderCommand());
-    expect(bare([bin], "--version").stdout.trim()).toBe(version);
-    expect(bare([bin], "docs").status).toBe(2);
+    await install(prefix, olderCommand());
+    expect((await bare([bin], "--version")).stdout.trim()).toBe(version);
+    expect((await bare([bin], "docs")).status).toBe(2);
 
-    install(prefix, skill);
-    expect(bare([bin], "--version").stdout.trim()).toBe(version);
-    const docs = bare([bin], "docs");
+    await install(prefix, skill);
+    expect((await bare([bin], "--version")).stdout.trim()).toBe(version);
+    const docs = await bare([bin], "docs");
     expect(docs.status, docs.stderr).toBe(0);
     expect(docs.stdout).toBe(`${real}\n`);
   }, 60_000);
@@ -343,21 +362,21 @@ describe("motion-render docs", () => {
     ["whose docs prints another folder", "/elsewhere/motion-render"],
   ])(
     "stays hidden behind an older command earlier on the PATH %s, until the PATH puts npm's bin first",
-    (_name, elsewhere) => {
+    async (_name, elsewhere) => {
       const old = olderCommand(elsewhere);
       const prefix = tempDir();
-      install(prefix, skill);
+      await install(prefix, skill);
       const bin = join(prefix, "bin");
 
       // the older one first: the version matches, docs does not, so 「0. 準備」 has to stop here
-      expect(bare([old, bin], "--version").stdout.trim()).toBe(version);
-      const hidden = bare([old, bin], "docs");
+      expect((await bare([old, bin], "--version")).stdout.trim()).toBe(version);
+      const hidden = await bare([old, bin], "docs");
       if (elsewhere) expect(hidden.stdout).toBe(`${elsewhere}\n`);
       else expect(hidden.status).toBe(2);
 
       // after the user puts "$(npm prefix -g)/bin" first
-      expect(bare([bin, old], "--version").stdout.trim()).toBe(version);
-      const docs = bare([bin, old], "docs");
+      expect((await bare([bin, old], "--version")).stdout.trim()).toBe(version);
+      const docs = await bare([bin, old], "docs");
       expect(docs.status, docs.stderr).toBe(0);
       expect(docs.stdout).toBe(`${real}\n`);
     },
