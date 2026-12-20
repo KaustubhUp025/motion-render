@@ -181,6 +181,65 @@ describe("the Agent Skills format", () => {
   });
 });
 
+describe("the guides, for any agent harness", () => {
+  // Every Markdown file of the skills: the SKILL.md files and motion-render's references.
+  const guides = ALL.flatMap((dir) => {
+    const refs = join(SKILLS, dir, "references");
+    const files = existsSync(refs) ? readdirSync(refs).map((f) => join("references", f)) : [];
+    return ["SKILL.md", ...files].map((f) => join(dir, f));
+  });
+  const read = (file: string): string => readFileSync(join(SKILLS, file), "utf8");
+
+  // The lines that mention `word`, outside the sections whose heading (at any level above the
+  // line) passes `allowed`.
+  function linesOutside(md: string, word: string, allowed: (h: string) => boolean): string[] {
+    const open: string[] = [];
+    const hits: string[] = [];
+    for (const line of md.split("\n")) {
+      const h = /^(#+) (.+)$/.exec(line);
+      if (h) {
+        open.length = h[1]!.length - 1;
+        open[h[1]!.length - 1] = h[2]!.trim();
+      } else if (line.includes(word) && !open.some((s) => s && allowed(s))) hits.push(line);
+    }
+    return hits;
+  }
+
+  it.each(guides)("%s names no tool or folder that only one harness has", (file) => {
+    const md = read(file);
+    for (const word of ["run_in_background", "Agent ツール", "scratchpad", "Base directory"])
+      expect(md, word).not.toContain(word);
+    expect(md).not.toMatch(/Claude ?[がは]/);
+  });
+
+  // Claude Code and its settings file belong to 「0. 準備」, the Claude-only sections, and
+  // setup.md's section for Claude Code; the other harnesses get sections of their own there.
+  it.each(guides)("%s speaks of Claude Code only where it sets Claude Code up", (file) => {
+    const body = read(file).replace(/^---\n[\s\S]*?\n---\n/, "");
+    const setup = (h: string): boolean =>
+      h.startsWith("0. 準備") || h.endsWith("（Claude 専用）") || h === "Claude Code";
+    for (const word of ["Claude Code", "~/.claude"])
+      expect(linesOutside(body, word, setup), word).toEqual([]);
+  });
+
+  it("tells the agent what to do without subagents, background runs or images", () => {
+    expect(hasSection(FILM, "サブエージェントが使えないとき")).toBe(true);
+    expect(hasSection(FILM, "サブエージェントが使えないときの場面の書き方")).toBe(true);
+    for (const md of [PLAIN, FILM])
+      expect(md).toContain("静止画は目視していない（画像を読めない環境）");
+    for (const md of [PLAIN, RICH]) expect(md).toMatch(/裏で動かせな/);
+  });
+
+  it("keeps the settings to give the user in setup.md, under a section per harness", () => {
+    const setup = read(join("motion-render", "references", "setup.md"));
+    expect(headings(setup)).toEqual(
+      expect.arrayContaining(["共通", "ハーネス別の設定", "Claude Code"])
+    );
+    expect(PLAIN).toContain("`<skill>/references/setup.md`");
+    expect(RICH).toContain("`<base>/references/setup.md`");
+  });
+});
+
 describe("the Claude Code plugin", () => {
   // /motion-render:rich, the name the plugin gave the rich skill before it was motion-render-rich.
   it("keeps /motion-render:rich as a command that hands its arguments to motion-render-rich", () => {

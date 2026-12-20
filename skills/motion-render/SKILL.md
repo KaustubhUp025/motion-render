@@ -20,7 +20,7 @@ metadata:
 
 ## 決め方: 聞かずに決める
 
-テーマ以外は Claude が決める。利用者が指定したものだけ従う。質問で止めない。
+テーマ以外はエージェントが決める。利用者が指定したものだけ従う。質問で止めない。
 
 | 項目         | 既定                                                                                                                                       |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -48,32 +48,30 @@ metadata:
    プラグインとして入れ直す方法も案内する（README の「インストール」。それで追加の作業は要らなくなる）。
    `Unknown file extension ".ts"` で止まるのは Node が 22.18 より古いため。Node の更新を案内する
 
-3. `GEMINI_API_KEY` が無いと `narrate`・`bgm` が止まる。止まったら、キーを Google AI Studio で発行して
-   シェルの設定に `export GEMINI_API_KEY=...` を足し、Claude Code を起動し直すよう案内する。
+3. `GEMINI_API_KEY` が無いと `narrate`・`bgm` が止まる。止まったら、`<skill>/references/setup.md` の「API キー」に沿って案内する。
    `test -n "$ELEVENLABS_API_KEY" && echo set` で効果音のキーの有無も見ておく（無ければ効果音を付けずに進める）
-4. `motion-render stills` などで Chromium が `bootstrap_check_in ... Permission denied` で起動しないのは、
-   Claude Code の sandbox の中で動いているため。利用者に `~/.claude/settings.json` へ次を足すよう案内する
-   （Claude は自分の権限設定を変えない）:
-   `"sandbox": { "excludedCommands": ["motion-render:*"] }` と `"permissions": { "allow": ["Bash(motion-render:*)"] }`
+4. `motion-render stills` などで Chromium が起動しない（`bootstrap_check_in ... Permission denied`、起動直後の `SIGTRAP`）のは、
+   エージェントの sandbox の中で動いているため。`<skill>/references/setup.md` の「ハーネス別の設定」から、
+   自分のハーネスの節を利用者に案内する。自分の権限設定は変えない
 
 初回の `stills` か `build` では、Chromium（約 210 MB）が自動でダウンロードされる。
 
 ## 前提
 
-- **`motion-render` は単体で実行する。** `| grep`・`&&`・`FOO=1 motion-render` のように前後に何か付けると
-  sandbox 内で動き、Chromium が起動に失敗する。ネットワークを使う `narrate`・`bgm`・`sfx` も同じ
-- 作業フォルダ `<work>` は scratchpad（なければ作業ディレクトリ）に、テーマを表す英小文字の名前で作る
+- **`motion-render` は単体で実行する。** `| grep`・`&&`・`FOO=1 motion-render` のように前後に何か付けると、
+  ハーネスによっては sandbox の外で動かす設定が効かず、Chromium が起動に失敗する。ネットワークを使う `narrate`・`bgm`・`sfx` も同じ
+- 作業フォルダ `<work>` はハーネスが用意する作業用の一時フォルダ（なければ作業ディレクトリ）に、テーマを表す英小文字の名前で作る
 
 ## 作業フォルダ
 
 ```
 <work>/
-  script.json   # 原稿と BGM の指示文（Claude が書く）
+  script.json   # 原稿と BGM の指示文（エージェントが書く）
   timing.json   # 場面の秒数（narrate が書く）
   words.json    # 語りの文字ごとの秒（narrate が書く）
   steps.jsonl   # 各コマンドの開始と終了（motion-render times で表にする）
   audio/        # <場面id>.wav、bgm.mp3、bgm.plan.txt（Lyria 4 が返した曲の構成）、mix.m4a、sfx/
-  film/         # html の映像（kit が用意し、Claude が index.html を書く）
+  film/         # html の映像（kit が用意し、エージェントが index.html を書く）
 ```
 
 `script.json` の形:
@@ -118,8 +116,8 @@ motion-render kit <work>
 motion-render bgm <work>
 ```
 
-`kit` で `<work>/film/` にプレーヤー・部品・フォント・GSAP・場面の秒数が置かれる。`bgm` は Bash の `run_in_background` で裏に回す
-（数分。1 回で最大 5 分待つ）。既定の `lyria-4` には、動画の長さに合わせて曲を閉じる時刻付きの構成を渡す（45 秒より短い動画でも、映像の終わりで最後の和音が鳴る）。
+`kit` で `<work>/film/` にプレーヤー・部品・フォント・GSAP・場面の秒数が置かれる。`bgm` は裏で（バックグラウンドで）実行し、終わるのを待たずに次へ進む
+（数分。1 回で最大 5 分待つ）。裏で動かせないハーネスでは、ここでは実行せず、手順 5 の `check` が通った後、手順 6 の `build` の直前に実行して待つ。既定の `lyria-4` には、動画の長さに合わせて曲を閉じる時刻付きの構成を渡す（45 秒より短い動画でも、映像の終わりで最後の和音が鳴る）。
 曲は 1 曲ごとに課金される（`lyria-4` で 0.10 ドル）。`bgm` は、同じ指示文で作った曲が `audio/` にあれば作り直さずに使う。
 `bgm` は混雑（HTTP 429）で待つとき以外は API を 1 回しか呼ばない。失敗しても、保存済みの曲と `bgm.json` はそのまま残る。
 `audio/bgm.json` に載っていない曲のファイル（記録が無い・壊れている、前の実行の残り、記録の前に止まった）があるときは、作り直さずに止まる。表示された内容を利用者に伝え、ファイルをどけるか、`--new` で作り直すかを決めてもらう。
@@ -156,7 +154,7 @@ plan.md は書かない。各場面の動きの秒は、語りの語の秒（`fi
 - 字幕は要る場面だけに付ける
 
 効果音を付けるときは、映像を書き終えてから、効果音を鳴らす動きの秒を `script.json` の `sfx` に書き、`motion-render sfx <work>` を裏で始める
-（確認の間に終わる）。`at` は、その動きに渡した `film.at(場面, 秒)` の秒にする。`film.say`・`film.mark` の動きなら、その語の最初の文字の `chars` の開始秒を、手順 2 の式で場面の頭からの秒に直した値にする。
+（確認の間に終わる。裏で動かせなければ `build` の直前に実行して待つ）。`at` は、その動きに渡した `film.at(場面, 秒)` の秒にする。`film.say`・`film.mark` の動きなら、その語の最初の文字の `chars` の開始秒を、手順 2 の式で場面の頭からの秒に直した値にする。
 
 ### 5. 確認する
 
@@ -169,6 +167,10 @@ motion-render stills <work>/film <work>/stills <各場面の中ほどの秒を�
 見出しの不自然な改行、はみ出し、重なり、読めない文字があれば直す。
 直したら `check` をやり直し、直した場面の秒だけ静止画を見直す。`stills` の秒は動画の頭からの秒。効果音があれば、同じ `stills` で各効果音の秒（timing.json の場面の `start` ＋ `at`）も書き出し、
 鳴らす対象がその時点で画面に出ているかを見る。
+
+画像を読めるかは、最初の `stills` の 1 枚を読み込みツールで開き、画像として中身が見えるかで決める。読めないときは静止画の目視を行わず、
+合格の条件を `check` の `layout ok` だけにする（`stills` は利用者が見るために実行して残す）。`check` は、見出しの不自然な改行、
+絵として何が写っているか、効果音の対象が画面に出ているかを見ないので、手順 7 の報告でそう書く。
 
 ### 6. MP4 にする
 
@@ -184,6 +186,14 @@ motion-render build <work> [<出力.mp4>]
 - `ffprobe` で、長さと映像・音声の両トラックがあることを見る
 - 報告: 出力のパス、長さ、場面の流れ、BGM の作風、`<work>/film/index.html` のパス、
   かかった時間（`motion-render times <work>` の最後の行）。耳で聞いていないことは聞いていないと書く
+- 画像を読めなかったときは、次の型で書く:
+
+  ```
+  静止画は目視していない（画像を読めない環境）。代わりに motion-render check が layout ok
+  （重なり・はみ出し・切れ・隠れ・文字の大きさ・コントラスト・表示時間・巻き戻し）。
+  見ていない点: 見出しの改行位置、絵の見た目、効果音の対象が画面に出ているか。
+  確認用の静止画: <work>/stills/
+  ```
 
 ## BGM
 
@@ -214,7 +224,10 @@ motion-render build <work> [<出力.mp4>]
 Claude Motion で作る映像では、タイトルの場面に手で小さく入れる。利用者が月額プランに入っていると言った場合は、
 `script.json` に `"sfxCredit": false` を書いて外す（Motion では入れない）。
 
-## Claude Motion で作るとき
+## Claude Motion で作るとき（Claude 専用）
+
+`Artifact`・`ArtifactData` ツールがあるとき（Claude の Motion 対応の環境）だけ使える。無いハーネスで Motion を指定されたら、
+使えないことを伝えて HTML の映像で作る。既存の Motion の URL を渡されたら、この環境では取得できないと伝える。
 
 利用者が Claude Motion を指定したときと、既存の Motion の動画の URL を渡されたときに使う。曲は手順 3 と同じ 1 曲にする。
 
@@ -229,7 +242,7 @@ Claude Motion で作る映像では、タイトルの場面に手で小さく入
    4. `motion-render check <work>/film` を `layout ok` まで直す（出力の読み方は html-film.md の「確認」の最初の表）。
       直すのは Motion の場面で、直したら 2・3 で取り直してから `check` をやり直す。意図した重なりは、html の映像と同じく
       その要素に `data-layout-ok` を付ける
-   5. `motion-render stills` で全場面を見てから `motion-render build <work>`
+   5. `motion-render stills` で全場面を見てから `motion-render build <work>`（画像を読めなければ手順 5 と同じ扱いにする）
 
 `build` はナレーションを動画の実際の場面の開始時刻に置き、場面に収まらないナレーションがあれば警告を出す。
 警告が出たら、原稿を削るか `speed` を上げて `narrate` からやり直す。
@@ -251,6 +264,7 @@ Claude Motion で作る映像では、タイトルの場面に手で小さく入
 - `scripts/layout.ts`・`scripts/snapshot.js`・`scripts/repeat.ts`: html の映像の確認（配置、短すぎる文字、巻き戻しで変わる絵。`check`。`stills`・`build` も実行する）
 - `scripts/steps.ts`: 各コマンドの開始と終了を `<work>/steps.jsonl` に残し、工程ごとの時間の表にする（`times`）
 - `references/html-film.md`: html の映像の書き方、音ハメの演出と書き方、配置の決まり、部品、場面を分けて書くときの決まり
+- `references/setup.md`: API キー、通信先、描画のブラウザが起動しないときと、ハーネス別の設定（利用者に案内する内容）
 - `references/pipeline.md`: motion-render-rich スキルの工程のつながり（何を待ち、何を裏で動かすか）と、工程を足すときの決まり
 - `scripts/json.ts`: ファイル・API・プレーヤーから来る JSON を、形を確かめながら読む
 - `scripts/store.ts`: Motion の store（ArtifactData の保存先）を映像データのフォルダに展開する（`prepare`）
