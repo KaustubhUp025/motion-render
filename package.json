@@ -1,6 +1,6 @@
 {
   "name": "motion-render-plugin",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "private": true,
   "license": "MIT",
   "description": "Claude Code plugin root for motion-render. Claude Code installs these dependencies when it installs the plugin; bin/motion-render runs the CLI in skills/motion-render.",

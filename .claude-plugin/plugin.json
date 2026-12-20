@@ -1,6 +1,6 @@
 {
   "name": "motion-render",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "Make an animated explainer video from a theme as an HTML film (or with Claude Motion when asked), add narration (Gemini TTS), BGM (Lyria) and sound effects (ElevenLabs), and render it to MP4. motion-render-rich (/motion-render:rich) makes films cut to the beat.",
   "author": {
     "name": "umiyosh"

@@ -4,7 +4,7 @@ description: テーマを渡されたら、それを見せるアニメーショ�
 compatibility: motion-render スキルが入れる motion-render コマンドと、その要件（Node.js 22.18 以上、GEMINI_API_KEY、描画を sandbox の外で動かす設定）が要る。曲の候補を作るたびに Lyria の課金がある（lyria-4 で 4 本 0.40 ドル）。
 metadata:
   argument-hint: "<動画のテーマ。長さ・出力先などの指定があれば一緒に>"
-  version: "1.7.0"
+  version: "1.8.0"
 ---
 
 # Motion Render Rich
