@@ -33,7 +33,7 @@ motion-render reads the key from `ELEVENLABS_API_KEY`. Do not commit the key to 
 export ELEVENLABS_API_KEY="..."
 ```
 
-To keep it in the macOS keychain instead, follow the [Gemini key steps](api-key.md#2-set-the-key) with a different service name. Restart Claude Code after setting it.
+To keep it in the macOS keychain instead, follow the [Gemini key steps](api-key.md#2-set-the-key) with a different service name. Restart your agent after setting it: a running agent keeps the environment it started with.
 
 ## Cost
 
