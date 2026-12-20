@@ -49,10 +49,17 @@ Claude Motion を使うのは、利用者が Motion を指定したときと、�
 
 ## 0. 準備（毎回、最初に確かめる）
 
-1. `motion-render docs` を実行し、出たフォルダを `<base>` とする。コマンドが無いかエラーで止まるとき（`docs` を持たない前のコマンドが
-   残っているときも。`--version` が同じ版を出しても入れ直す）は、motion-render スキルの「0. 準備」の 1・2 で入れ直し、
-   `docs` が motion-render スキルのフォルダを出すまで確かめてから進む。motion-render スキルも入っていなければ、利用者に
+1. 前後に何も付けない `motion-render docs` を実行する。次の 2 つがそろったときだけ、出たフォルダを `<base>` として進む
+   - `docs` が成功する（`docs` を持たない前のコマンドが残っていると、`--version` が同じ版を出しても失敗する）
+   - 出たフォルダが、motion-render スキルのフォルダ（ハーネスが示す、motion-render スキルの SKILL.md があるフォルダ）の
+     実体パス（`cd "<motion-render スキルのフォルダ>" && pwd -P` の出力）と同じ
+
+   そろわなければ、版が同じでも motion-render スキルの「0. 準備」の 1・2 に従って入れ直す（そこでの `<skill>` は
+   motion-render スキルのフォルダ）。入れ直しても `docs` が失敗するか別のフォルダを出すなら、先へ進まずに止まり、
+   そこに書いた案内（`command -v motion-render` と `"$(npm prefix -g)/bin"` の場所を伝え、PATH の順番を直すか古いものを
+   更新・削除してもらう）をする。motion-render スキルも入っていなければ、利用者に
    `npx skills add umiyosh/motion-render --skill motion-render -g` で入れるよう（Claude Code ならプラグインとして入れるよう）案内して止まる
+
 2. `motion-render --version` を、このファイルの frontmatter の `metadata.version` と比べる。違えば、2 つのスキルを同じ版に
    そろえるよう案内する（`npx skills update -g`）。違う版のコマンドでは、曲の候補の作り直し（課金される）などの指示の意味がずれることがある
 3. 続けて `<base>/SKILL.md` の「0. 準備」の 3・4 に従う（API キー、sandbox の設定。そこでの `<skill>` は `<base>` と読み替える。

@@ -13,8 +13,9 @@ import {
   realpathSync,
   symlinkSync,
   writeFileSync,
+  chmodSync,
 } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { tempDir } from "./helpers.ts";
 
@@ -283,55 +284,102 @@ describe("motion-render docs", () => {
   });
 
   // 1.7.0 shipped without docs: it answers --version with the same version as this one, so only
-  // `docs` tells it apart (SKILL.md「0. 準備」1), and step 2 has to replace it without --force.
-  it("is restored over an older command of the same version by the two lines of 「0. 準備」", () => {
-    const prep = (md: string): string => /## 0\. 準備[\s\S]*?\n## /.exec(md)?.[0] ?? "";
-    expect(prep(PLAIN)).toMatch(/`motion-render docs` が成功し、`<skill>` の実体パス/);
-    expect(prep(PLAIN)).toMatch(/`docs` が失敗するか別のフォルダを出す[\s\S]*版が同じでも/);
-    expect(prep(RICH)).toMatch(/同じ版を出しても入れ直す/);
+  // `docs` tells it apart (SKILL.md「0. 準備」1). An older command stands in for it here.
+  const version = packageVersion("skills/motion-render/package.json");
+  const skill = join(SKILLS, "motion-render");
+  const real = realpathSync(skill);
 
-    const version = packageVersion("skills/motion-render/package.json");
-    const old = tempDir();
+  // A command of this version whose `docs` fails as 1.7.0's did (exit 2), or prints `elsewhere`.
+  function olderCommand(elsewhere?: string): string {
+    const dir = tempDir();
+    const docs = elsewhere
+      ? `console.log(${JSON.stringify(elsewhere)});`
+      : `{ console.error("unknown command or wrong arguments"); process.exit(2); }`;
+    const cli = join(dir, "motion-render");
     writeFileSync(
-      join(old, "package.json"),
-      JSON.stringify({ name: "motion-render", version, bin: { "motion-render": "cli.mjs" } })
+      cli,
+      `#!/usr/bin/env node\n` +
+        `if (process.argv[2] === "--version") console.log(${JSON.stringify(version)});\n` +
+        `else if (process.argv[2] === "docs") ${docs}\n` +
+        `else process.exit(2);\n`
     );
+    chmodSync(cli, 0o755);
     writeFileSync(
-      join(old, "cli.mjs"),
-      `if (process.argv[2] === "--version") console.log(${JSON.stringify(version)});\n` +
-        `else { console.error("unknown command or wrong arguments"); process.exit(2); }\n`
+      join(dir, "package.json"),
+      JSON.stringify({ name: "motion-render", version, bin: { "motion-render": "motion-render" } })
     );
+    return dir;
+  }
+
+  // Step 2's `npm install -g "<skill>"`, into a prefix of its own.
+  function install(prefix: string, dir: string): void {
+    const args = ["install", "-g", "--prefix", prefix, "--offline", "--ignore-scripts"];
+    execFileSync("npm", [...args, "--no-audit", "--no-fund", dir], { stdio: "pipe" });
+  }
+
+  // The bare `motion-render` the guides run: whichever the PATH finds first.
+  const bare = (path: string[], arg: string) =>
+    spawnSync("motion-render", [arg], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: [...path, process.env.PATH ?? ""].join(delimiter) },
+    });
+
+  it("replaces an older command of the same version in the same npm prefix, without --force", () => {
     const prefix = tempDir();
-    const install = (dir: string): void => {
-      execFileSync(
-        "npm",
-        [
-          "install",
-          "-g",
-          "--prefix",
-          prefix,
-          "--offline",
-          "--ignore-scripts",
-          "--no-audit",
-          "--no-fund",
-          dir,
-        ],
-        { stdio: "pipe" }
-      );
-    };
-    const run = (arg: string) =>
-      spawnSync(process.execPath, [join(prefix, "bin", "motion-render"), arg], {
-        encoding: "utf8",
-      });
+    const bin = join(prefix, "bin");
+    install(prefix, olderCommand());
+    expect(bare([bin], "--version").stdout.trim()).toBe(version);
+    expect(bare([bin], "docs").status).toBe(2);
 
-    install(old);
-    expect(run("--version").stdout.trim()).toBe(version);
-    expect(run("docs").status).toBe(2);
-
-    install(join(SKILLS, "motion-render"));
-    expect(run("--version").stdout.trim()).toBe(version);
-    const docs = run("docs");
+    install(prefix, skill);
+    expect(bare([bin], "--version").stdout.trim()).toBe(version);
+    const docs = bare([bin], "docs");
     expect(docs.status, docs.stderr).toBe(0);
-    expect(docs.stdout).toBe(`${realpathSync(join(SKILLS, "motion-render"))}\n`);
+    expect(docs.stdout).toBe(`${real}\n`);
   }, 60_000);
+
+  it.each([
+    ["whose docs fails", undefined],
+    ["whose docs prints another folder", "/elsewhere/motion-render"],
+  ])(
+    "stays hidden behind an older command earlier on the PATH %s, until the PATH puts npm's bin first",
+    (_name, elsewhere) => {
+      const old = olderCommand(elsewhere);
+      const prefix = tempDir();
+      install(prefix, skill);
+      const bin = join(prefix, "bin");
+
+      // the older one first: the version matches, docs does not, so 「0. 準備」 has to stop here
+      expect(bare([old, bin], "--version").stdout.trim()).toBe(version);
+      const hidden = bare([old, bin], "docs");
+      if (elsewhere) expect(hidden.stdout).toBe(`${elsewhere}\n`);
+      else expect(hidden.status).toBe(2);
+
+      // after the user puts "$(npm prefix -g)/bin" first
+      expect(bare([bin, old], "--version").stdout.trim()).toBe(version);
+      const docs = bare([bin, old], "docs");
+      expect(docs.status, docs.stderr).toBe(0);
+      expect(docs.stdout).toBe(`${real}\n`);
+    },
+    60_000
+  );
+
+  // The way out of a hidden command is the user's: the guides stop and say what to change.
+  it("tells the agent to stop, not to go on, when docs fails or points elsewhere after reinstalling", () => {
+    const prep = (md: string): string => /## 0\. 準備[\s\S]*?\n## /.exec(md)?.[0] ?? "";
+    for (const md of [prep(PLAIN), prep(RICH)]) {
+      expect(md).toMatch(/前後に何も付けない `motion-render/);
+      expect(md).toMatch(/版が同じでも/);
+      expect(md).toMatch(/先へ進まずに止まり/);
+      expect(md).toContain("`command -v motion-render`");
+      expect(md).toContain('`"$(npm prefix -g)/bin"`');
+      expect(md).not.toMatch(/そのまま進めてよい|進んでよい/);
+      // PATH=… before the command breaks the sandbox's prefix match, and export lasts one command
+      expect(md).not.toMatch(/\bPATH=|export PATH/);
+      expect(md).not.toMatch(/--force(?!` は使わない)/);
+    }
+    expect(prep(PLAIN)).toMatch(/`motion-render docs` が成功し、`<skill>` の実体パス/);
+    expect(prep(PLAIN)).toContain('`npm install -g "<skill>"`');
+    expect(prep(RICH)).toMatch(/motion-render スキルのフォルダ[\s\S]*?の\s*実体パス/);
+  });
 });
