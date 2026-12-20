@@ -457,7 +457,7 @@ async function makeTakes(
   const score = join(work, "score.txt");
   if (!existsSync(score))
     throw new Error(
-      `write ${score} first: the music direction with the film's times (skills/rich/SKILL.md)`
+      `write ${score} first: the music direction with the film's times (the motion-render-rich skill)`
     );
   const direction = readFileSync(score, "utf8").trim();
   const model = script.bgmModel;

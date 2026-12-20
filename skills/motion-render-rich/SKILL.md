@@ -1,13 +1,16 @@
 ---
-name: rich
-description: テーマを渡されたら、それを見せるアニメーション動画を HTML（利用者が指定すれば Claude Motion）で作り、ナレーション（Gemini TTS）と、映像の山場に合わせて組み立てた BGM（Lyria）を付け、場面の動きを拍に乗せ、山場ではドラムの一打ごとに映像が応える音ハメを入れて MP4 にする。立体の映像や、書き出し前の批評役による見直しも使う。アニメーションに合わせた効果音（ElevenLabs）も付けられる。「/motion-render:rich 〇〇」と呼ばれたとき、または音ハメ・宣伝動画・凝った演出・豪華な動画を頼まれたときに使う。指定の無い説明動画は /motion-render を使う。
-argument-hint: "<動画のテーマ。長さ・出力先などの指定があれば一緒に>"
+name: motion-render-rich
+description: テーマを渡されたら、それを見せるアニメーション動画を HTML（利用者が指定すれば Claude Motion）で作り、ナレーション（Gemini TTS）と、映像の山場に合わせて組み立てた BGM（Lyria）を付け、場面の動きを拍に乗せ、山場ではドラムの一打ごとに映像が応える音ハメを入れて MP4 にする。立体の映像や、書き出し前の批評役による見直しも使う。アニメーションに合わせた効果音（ElevenLabs）も付けられる。motion-render-rich と名指しされたとき、または音ハメ・宣伝動画・凝った演出・豪華な動画を頼まれたときに使う。指定の無い説明動画は motion-render スキルを使う。
+compatibility: motion-render スキルが入れる motion-render コマンドと、その要件（Node.js 22.18 以上、GEMINI_API_KEY、描画を sandbox の外で動かす設定）が要る。曲の候補を作るたびに Lyria の課金がある（lyria-4 で 4 本 0.40 ドル）。
+metadata:
+  argument-hint: "<動画のテーマ。長さ・出力先などの指定があれば一緒に>"
+  version: "1.7.0"
 ---
 
 # Motion Render Rich
 
-`/motion-render:rich <テーマ>` の一言で、テーマを見せるアニメーション動画を作り、山場に合わせて組み立てた曲と音ハメを付けて MP4 にする。
-作るのに 1 時間前後かかる（素直な説明動画を約 10 分で作る `/motion-render` の 7〜10 倍）。
+テーマを 1 つ渡されたら、それを見せるアニメーション動画を作り、山場に合わせて組み立てた曲と音ハメを付けて MP4 にする。
+作るのに 1 時間前後かかる（素直な説明動画を約 10 分で作る motion-render スキルの 7〜10 倍）。
 
 **ナレーションと BGM は必ず付ける。** 音のない動画は作らない。効果音は `ELEVENLABS_API_KEY` があるときだけ付ける（下の「効果音」）。
 
@@ -21,16 +24,17 @@ argument-hint: "<動画のテーマ。長さ・出力先などの指定があれ
    小節単位で並べ替えて山場に合わせる。ドラムは打ち込まない。曲から一打ずつ検出し、全開ではキックに映像の動力を応えさせる
 
 一打ごとの反応は html の映像でしか書けないので、新しく作る動画は html の映像で作る。
-Claude Motion を使うのは、利用者が Motion を指定したときと、既存の Motion の動画を MP4 にするときだけ（下の「Motion で作るとき」）。
+Claude Motion を使うのは、利用者が Motion を指定したときと、既存の Motion の動画を MP4 にするときだけ（下の「Motion で作るとき（Claude 専用）」）。
 
-音ハメや凝った演出の指定が無い説明動画（平面の図解と一定の音量の BGM）は、`/motion-render` で作る。
+音ハメや凝った演出の指定が無い説明動画（平面の図解と一定の音量の BGM）は、motion-render スキルで作る。
 
-コマンドと映像の書き方は、隣の `motion-render` スキルのフォルダにある（Claude に渡される "Base directory for this skill" を `<skill>` として、`<skill>/../motion-render`。以下 `<base>`）。
+コマンドと映像の書き方は、`motion-render` コマンドと一緒に入る motion-render スキルの手引きにある。
+そのフォルダは `motion-render docs` が 1 行で出す（以下 `<base>`）。2 つのスキルがどこに入っていても、この方法で見つかる。
 この手引きの `references/…` は `<base>/references/…` のこと。
 
 ## 決め方: 聞かずに決める
 
-テーマ以外は Claude が決める。利用者が指定したものだけ従う。質問で止めない。
+テーマ以外はエージェントが決める。利用者が指定したものだけ従う。質問で止めない。
 
 | 項目           | 既定                                                                                                                                             |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -45,28 +49,42 @@ Claude Motion を使うのは、利用者が Motion を指定したときと、�
 
 ## 0. 準備（毎回、最初に確かめる）
 
-`<base>/SKILL.md` の「0. 準備」に従う（コマンドの版、API キー、sandbox の設定）。そこで言う `<skill>` は、ここでは `<base>` のこと。
+1. 前後に何も付けない `motion-render docs` を実行する。次の 2 つがそろったときだけ、出たフォルダを `<base>` として進む
+   - `docs` が成功する（`docs` を持たない前のコマンドが残っていると、`--version` が同じ版を出しても失敗する）
+   - 出たフォルダが、motion-render スキルのフォルダ（ハーネスが示す、motion-render スキルの SKILL.md があるフォルダ）の
+     実体パス（`cd "<motion-render スキルのフォルダ>" && pwd -P` の出力）と同じ
+
+   そろわなければ、版が同じでも motion-render スキルの「0. 準備」の 1・2 に従って入れ直す（そこでの `<skill>` は
+   motion-render スキルのフォルダ）。入れ直しても `docs` が失敗するか別のフォルダを出すなら、先へ進まずに止まり、
+   そこに書いた案内（`command -v motion-render` と `"$(npm prefix -g)/bin"` の場所を伝え、PATH の順番を直すか古いものを
+   更新・削除してもらう）をする。motion-render スキルも入っていなければ、利用者に
+   `npx skills add umiyosh/motion-render --skill motion-render -g` で入れるよう（Claude Code ならプラグインとして入れるよう）案内して止まる
+
+2. `motion-render --version` を、このファイルの frontmatter の `metadata.version` と比べる。違えば、2 つのスキルを同じ版に
+   そろえるよう案内する（`npx skills update -g`）。違う版のコマンドでは、曲の候補の作り直し（課金される）などの指示の意味がずれることがある
+3. 続けて `<base>/SKILL.md` の「0. 準備」の 3・4 に従う（API キー、sandbox の設定。そこでの `<skill>` は `<base>` と読み替える。
+   案内する設定は `<base>/references/setup.md` にある）
 
 ## 前提
 
-- **`motion-render` は単体で実行する。** `| grep`・`&&`・`FOO=1 motion-render` のように前後に何か付けると
-  sandbox 内で動き、Chromium が起動に失敗する。ネットワークを使う `narrate`・`bgm` も同じ
-- 作業フォルダ `<work>` は scratchpad（なければ作業ディレクトリ）に、テーマを表す英小文字の名前で作る
+- **`motion-render` は単体で実行する。** `| grep`・`&&`・`FOO=1 motion-render` のように前後に何か付けると、
+  ハーネスによっては sandbox の外で動かす設定が効かず、Chromium が起動に失敗する。ネットワークを使う `narrate`・`bgm` も同じ
+- 作業フォルダ `<work>` はハーネスが用意する作業用の一時フォルダ（なければ作業ディレクトリ）に、テーマを表す英小文字の名前で作る
 
 ## 作業フォルダ
 
 ```
 <work>/
-  script.json   # 原稿と、区間の印と、曲の並べ方（Claude が書く）
+  script.json   # 原稿と、区間の印と、曲の並べ方（エージェントが書く）
   timing.json   # 場面の秒数。拍と小節にそろえてある（narrate が書く）
-  plan.md       # 狙い: 作る前に決めること、山場の演出、一打の役（Claude が書く。批評役には渡さない）
-  storyboard.md # 絵コンテ: 場面ごとの見せるもの・部品・動き・効果音・残る物（Claude が書く。批評役に読ませる）
+  plan.md       # 狙い: 作る前に決めること、山場の演出、一打の役（エージェントが書く。批評役には渡さない）
+  storyboard.md # 絵コンテ: 場面ごとの見せるもの・部品・動き・効果音・残る物（エージェントが書く。批評役に読ませる）
   critique-storyboard.md, critique.md  # 批評役の答え（絵コンテの見直しと、仕上げの見直し）
-  score.txt     # Lyria への指示文: 各時刻に画面で何が起き、曲がどうするか（Claude が書く）
+  score.txt     # Lyria への指示文: 各時刻に画面で何が起き、曲がどうするか（エージェントが書く）
   steps.jsonl   # 各コマンドの開始と終了（コマンドが書く。motion-render times で表にする）
   audio/        # <場面id>.wav、bgm/（候補 take1〜4、Lyria 4 が返した曲の構成 take<n>.plan.txt、小節表 takes.txt）、score.wav（並べた曲）、
                 # hits.json（曲の一打の一覧）、mix.m4a、sfx/
-  film/         # html の映像（kit が用意し、Claude が index.html と scenes/*.html を書く）
+  film/         # html の映像（kit が用意し、エージェントが index.html と scenes/*.html を書く）
 ```
 
 `script.json` の形:
@@ -99,8 +117,15 @@ Claude Motion を使うのは、利用者が Motion を指定したときと、�
 
 ## 手順
 
-待ち時間を作らない順に進める。API を待つ工程（曲の候補・効果音）は Bash の `run_in_background` で裏に回し、
-その間に Claude は書き続ける（工程のつながりは [references/pipeline.md](../motion-render/references/pipeline.md)）。
+待ち時間を作らない順に進める。API を待つ工程（曲の候補・効果音）は裏で（バックグラウンドで）実行し、
+終わるのを待たずに次へ進む。その間もエージェントは書き続ける（工程のつながりは `<base>/references/pipeline.md`）。
+
+ハーネスの道具が足りないときは、順番を入れ替えて同じ手順を踏む。
+
+- 裏で動かせない: `bgm` は `score.txt` を書いた直後に実行して待ち（手順 6 で候補が要る）、その後に絵コンテの見直しをする。
+  `sfx` は `build` の直前に実行する。待つ時間の合計は同じで、待つ場所が変わるだけになる
+- サブエージェント（別のエージェントに作業を渡して結果を受け取る道具）が無い: 批評役の見直しと場面の手分けを自分で順に行う（手順 4・5・7 に書いた節）
+- 画像を読めない: 静止画と `sheet.png` の目視を行わず、合格の条件を `check` の `layout ok` だけにする（手順 7）
 
 ### 1. 原稿と山場を決める
 
@@ -143,7 +168,7 @@ motion-render narrate <work>
 
 ### 3. 狙いと絵コンテを書く
 
-[references/html-film.md](../motion-render/references/html-film.md) を読む（特に「演出」と「音ハメ」の節）。`motion-render kit <work>` で
+`<base>/references/html-film.md` を読む（特に「演出」と「音ハメ」の節）。`motion-render kit <work>` で
 `<work>/film/` にプレーヤー・部品・フォント・GSAP・場面の秒数を置き、2 つのファイルを書く。
 絵コンテは、映像を書く前に批評役に読ませる（手順 4）。狙いを分けるのは、批評役が初めて見る人として読めるようにするため。
 
@@ -180,6 +205,7 @@ motion-render bgm <work>
 `bpm` だけを変えて候補を測り直すときは、必ず `--again` を付ける（付けないと新しい候補 4 本を作り、0.40 ドルかかる）。
 
 同時に、絵コンテの見直しを裏で始める（html-film.md の「見直し」の 1）。批評役は 3〜5 分で答える。
+サブエージェントが無ければ、html-film.md の「サブエージェントが使えないとき」の 1 で自分で見直す。
 
 ### 5. 絵コンテを直して、映像を書く
 
@@ -191,8 +217,9 @@ motion-render bgm <work>
 `film.draw` と `kit/beat.js` で、時刻だけから描く（html-film.md の「音ハメ」）。曲の一打の一覧は手順 6 で
 `kit/timing.js` に入る。曲を並べる前に映像を書いてもよい。
 
-場面が多く Agent ツールがあれば、場面ごとの図の出し入れは html-film.md の「場面を分けて書く」で手分けしてよい。
-音ハメの層（index.html の `film.draw`）は手分けせず、Claude が 1 つに書く。
+場面が多くサブエージェントが使えれば、場面ごとの図の出し入れは html-film.md の「場面を分けて書く」で手分けしてよい。
+音ハメの層（index.html の `film.draw`）は手分けせず、自分で 1 つに書く。
+サブエージェントが無ければ、html-film.md の「サブエージェントが使えないときの場面の書き方」の順で自分で書く。
 
 ### 6. 曲を映像の小節に並べる
 
@@ -221,6 +248,7 @@ motion-render stills <work>/film <work>/stills <秒をカンマ区切り>
 - 通った後に映像のファイルが変わっていなければ、`check`・`preview`・`build` は配置の検査を飛ばし、`layout: ok (unchanged since …)` と出す
 - 静止画は、各場面の中ほどと、全開の 1 拍前・全開の瞬間・その 1 拍後・最後の一打を見る。文字が読めるか、
   物が画面の外に出ていないか、地面と物の位置が合っているかを見る
+- 画像を読めないときは、静止画の目視を行わず、合格の条件を `check` の `layout ok` だけにする。判定の仕方と報告の型は html-film.md の「確認」
 
 続けて、書き出す前の見直しをする。
 
@@ -236,6 +264,7 @@ motion-render preview <work>
 
 演出の良し悪しは、自分で判定しない。最初に `layout: ok` になった `preview` の `sheet.png` を、制作の経緯を知らない批評役に
 見せる（html-film.md の「見直し」の 2）。`sync: ok` を待たずに裏で始め、批評役が読む間に `sync:` の問題を直して `preview` をやり直す。
+サブエージェントが無ければ、html-film.md の「サブエージェントが使えないとき」の 2 で自分で見る（画像を読めなければ行わず、報告に書く）。
 答えが届いたら、悪い順の 3 つまでを直す。何を見せるかは絵コンテの見直しで決まっているので、ここでは描き方と動きを直す。
 書き出しは、見直しの後に `sync: ok` を確かめて 1 回だけ行う。
 
@@ -262,6 +291,7 @@ motion-render build <work> [<出力.mp4>]
 - `ffprobe` で、長さと映像・音声の両トラックがあることを見る
 - 報告: 出力のパス、長さ、場面の流れ、曲の作風と区間（どこで全開になるか）、`sync:` の行、
   `<work>/film/index.html` のパス、かかった時間（`motion-render times <work>` の最後の行）。耳で聞いていないことは聞いていないと書く
+- 批評役を立てられなかったときと、画像を読めなかったときは、html-film.md の「サブエージェントが使えないとき」と「確認」の報告の型を足す
 
 ## 曲
 
@@ -409,7 +439,7 @@ Lyria は区間を 4・8 小節に丸め、0〜4 小節ずらし、ときに抜�
   語に合わせて動かした物の音は、`"at": { "word": "四割" }` と語で書く（`"offset": 0.1` で前後にずらし、動きを `beat.snap` で一打に寄せたなら
   `"snap": "hit"` も書く）。秒は映像の `film.word` と同じ計算で決まる。`words.json` の秒を写さない（`lead` と話速の分だけずれる）
 - 同じ `prompt` と `duration` の音は 1 回しか作られない。同じ種類の出来事には同じ音を使うと、音もそろう
-- `motion-render sfx <work>` で作る（裏で動かしてよい）。`build` は、効果音ごとに音量をナレーションの平均より 4 dB 下にそろえ、
+- `motion-render sfx <work>` で作る（裏で動かしてよい。裏で動かせなければ `build` の直前に実行する）。`build` は、効果音ごとに音量をナレーションの平均より 4 dB 下にそろえ、
   `volume` を掛け、`duration` で切り、両端をフェードしてから混ぜる。無音で返ってきた効果音は `sfx` が作り直し、3 回とも無音なら止まる
 - 試聴用の `audio/sfx/preview.m4a` のパスと順番を報告し、合わない音があれば教えてほしいと頼む
 
@@ -419,7 +449,10 @@ Lyria は区間を 4・8 小節に丸め、0〜4 小節ずらし、ときに抜�
 Claude Motion で作る映像では、タイトルの場面に手で小さく入れる。利用者が月額プランに入っていると言った場合は、
 `script.json` に `"sfxCredit": false` を書いて外す（Motion では入れない）。
 
-## Motion で作るとき
+## Motion で作るとき（Claude 専用）
+
+`Artifact`・`ArtifactData` ツールがあるとき（Claude の Motion 対応の環境）だけ使える。無いハーネスで Motion を指定されたら、
+使えないことを伝えて HTML の映像で作る。既存の Motion の URL を渡されたら、この環境では取得できないと伝える。
 
 利用者が Claude Motion を指定したときだけ使う。一打ごとの反応は書けないので、曲は山場（区間の頭）に合わせるところまでにする。
 
@@ -432,9 +465,9 @@ Claude Motion で作る映像では、タイトルの場面に手で小さく入
    2. `ArtifactData` の `list`（`collection: "modules"`）と `get`（`film`/`script`）を `out_dir: <work>/store` で保存
    3. `motion-render prepare <work>/store <work>/film`
    4. `motion-render check <work>/film` を `layout ok` まで直す（直すのは Motion の場面。直したら 2・3 で取り直す）
-   5. `motion-render stills` で全場面を見てから `motion-render build <work>`
+   5. `motion-render stills` で全場面を見てから `motion-render build <work>`（画像を読めなければ手順 7 と同じ扱いにする）
 
-Motion の動画を、音ハメ無しで MP4 にするだけのときは、`/motion-render` の「Claude Motion で作るとき」で作る。
+Motion の動画を、音ハメ無しで MP4 にするだけのときは、motion-render スキルの「Claude Motion で作るとき（Claude 専用）」で作る。
 
 ## ファイル
 

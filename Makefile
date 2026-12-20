@@ -2,7 +2,7 @@ NPM ?= npm
 
 .DEFAULT_GOAL := help
 
-.PHONY: help install lint fmt fmt-check typecheck test test-coverage quality-test lint-quality lint-quality-ts quality-baseline check
+.PHONY: help install lint fmt fmt-check typecheck test test-coverage quality-test lint-quality lint-quality-ts quality-baseline skills-validate check
 
 help: ## Show the available targets.
 	@perl -ne 'if (/^([A-Za-z0-9_.-]+):.*?##\s*(.+)$$/) { printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -39,5 +39,8 @@ lint-quality-ts: ## Check the TypeScript quality baseline.
 
 quality-baseline: ## Update the quality baseline from the current violations (refuses to grow it).
 	$(NPM) run quality:update-baseline
+
+skills-validate: ## Validate each skill copied on its own with skills-ref (install it as ci.yml does).
+	@for s in skills/*/; do d="$$(mktemp -d)"; cp -R "$${s%/}" "$$d/" && skills-ref validate "$$d/$$(basename "$$s")" || exit 1; rm -rf "$$d"; done
 
 check: lint fmt-check typecheck test-coverage quality-test lint-quality-ts ## Run every check that CI runs.

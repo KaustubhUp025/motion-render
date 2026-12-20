@@ -55,7 +55,7 @@ describe("timed", () => {
 });
 
 describe("stepRows", () => {
-  it("gives the time between foreground commands to Claude and lists background ones beside it", () => {
+  it("gives the time between foreground commands to the agent and lists background ones beside it", () => {
     const rows = stepRows(
       [
         step("narrate", 120_000, 140_000),
@@ -68,14 +68,14 @@ describe("stepRows", () => {
       0
     );
     expect(rows).toEqual([
-      { at: 0, step: "Claude", seconds: 120 },
+      { at: 0, step: "agent", seconds: 120 },
       { at: 120, step: "narrate", seconds: 20 },
       { at: 140.5, step: "kit", seconds: 0.5 },
       { at: 141, step: "bgm (background)", seconds: 29 },
       { at: 142, step: "sfx (background)", seconds: 18 },
-      { at: 141, step: "Claude", seconds: 259 },
+      { at: 141, step: "agent", seconds: 259 },
       { at: 400, step: "check (failed)", seconds: 30 },
-      { at: 430, step: "Claude", seconds: 1.5 },
+      { at: 430, step: "agent", seconds: 1.5 },
       { at: 431.5, step: "check", seconds: 18.5 },
     ]);
   });
@@ -98,7 +98,7 @@ describe("the times command", () => {
     const table = run("times", dir);
     expect(table).toContain("| Start | Step | Time |");
     expect(table).toMatch(/\| kit \| \d+\.\d s \|/);
-    expect(table).toMatch(/^total .*: Claude .*, waiting on commands /m);
+    expect(table).toMatch(/^total .*: agent .*, waiting on commands /m);
     expect(stepsTable(tempDir())).toMatch(/^no steps logged/);
   });
 });

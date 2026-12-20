@@ -33,7 +33,7 @@ motion-render は環境変数 `ELEVENLABS_API_KEY` からキーを読む。キ�
 export ELEVENLABS_API_KEY="..."
 ```
 
-macOS のキーチェーンに入れる方法は、[Gemini のキーの手順](api-key.ja.md#2-キーを設定する)と同じ（サービス名を変える）。設定したら Claude Code を起動し直す。
+macOS のキーチェーンに入れる方法は、[Gemini のキーの手順](api-key.ja.md#2-キーを設定する)と同じ（サービス名を変える）。設定したらエージェント（Claude Code など）を起動し直す。起動中のエージェントは、起動したときの環境変数を使い続ける。
 
 ## 料金
 

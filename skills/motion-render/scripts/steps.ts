@@ -1,5 +1,5 @@
 // 1 本の動画を作る間に、各コマンドがいつからいつまで動いたかを <work>/steps.jsonl に残し、
-// コマンドの時間と、その間の Claude の作業（原稿・映像を書く、静止画を見る）の時間に分けて表にする（times）。
+// コマンドの時間と、その間のエージェントの作業（原稿・映像を書く、静止画を見る）の時間に分けて表にする（times）。
 import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { field } from "./json.ts";
@@ -12,8 +12,8 @@ interface Step {
 }
 
 const FILE = "steps.jsonl";
-// Commands Claude starts in the background and keeps working while they run (SKILL.md), so their
-// time is not a wait and the time beside them still counts as Claude's.
+// Commands the agent starts in the background and keeps working while they run (SKILL.md), so their
+// time is not a wait and the time beside them still counts as the agent's.
 const BACKGROUND = new Set(["bgm", "sfx"]);
 const GAP_MS = 1_000; // shorter gaps between commands are the shell, not work
 
@@ -81,9 +81,9 @@ export interface Row {
   seconds: number;
 }
 
-// The run as rows in time order. A run starts when the work dir was made (Claude makes it before it
-// writes script.json). Time no foreground command covers is Claude's; background commands are
-// listed but leave that time to Claude.
+// The run as rows in time order. A run starts when the work dir was made (the agent makes it before it
+// writes script.json). Time no foreground command covers is the agent's; background commands are
+// listed but leave that time to the agent.
 export function stepRows(steps: Step[], runStart: number): Row[] {
   const rows: Row[] = [];
   let cursor = Math.min(runStart, steps[0]?.start ?? runStart);
@@ -100,7 +100,7 @@ export function stepRows(steps: Step[], runStart: number): Row[] {
       continue;
     }
     if (st.start - cursor > GAP_MS)
-      rows.push({ at: s(cursor - t0), step: "Claude", seconds: s(st.start - cursor) });
+      rows.push({ at: s(cursor - t0), step: "agent", seconds: s(st.start - cursor) });
     rows.push({ at: s(st.start - t0), step: name, seconds: s(st.end - st.start) });
     cursor = Math.max(cursor, st.end);
   }
@@ -116,7 +116,7 @@ export function span(sec: number): string {
   return `${Math.floor(s / 60)} min ${s % 60} s`;
 }
 
-// A Markdown table of the run, with the totals of Claude's time and of the commands it waited for.
+// A Markdown table of the run, with the totals of the agent's time and of the commands it waited for.
 export function stepsTable(work: string): string {
   const steps = readSteps(work);
   if (!steps.length) return `no steps logged in ${join(work, FILE)}`;
@@ -124,12 +124,12 @@ export function stepsTable(work: string): string {
   const rows = stepRows(steps, born.birthtimeMs || born.ctimeMs);
   const sum = (f: (r: Row) => boolean) => rows.filter(f).reduce((a, r) => a + r.seconds, 0);
   const last = rows.reduce((a, r) => Math.max(a, r.at + r.seconds), 0);
-  const claude = sum((r) => r.step === "Claude");
+  const agent = sum((r) => r.step === "agent");
   return [
     "| Start | Step | Time |",
     "| --- | --- | --- |",
     ...rows.map((r) => `| ${clock(r.at)} | ${r.step} | ${span(r.seconds)} |`),
     "",
-    `total ${span(last)}: Claude ${span(claude)}, waiting on commands ${span(last - claude)}`,
+    `total ${span(last)}: agent ${span(agent)}, waiting on commands ${span(last - agent)}`,
   ].join("\n");
 }

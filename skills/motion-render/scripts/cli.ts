@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // motion-render: テーマから作った動画（Claude Motion か html）に、ナレーションと BGM を付けて MP4 にする CLI。
-import { writeFileSync, existsSync, mkdirSync } from "node:fs";
+import { writeFileSync, existsSync, mkdirSync, realpathSync } from "node:fs";
 import { removeTempDirs, tempDir } from "./temp.ts";
 import { join, resolve, basename, dirname } from "node:path";
 import { spawn } from "node:child_process";
@@ -100,7 +100,8 @@ const USAGE = `usage (one work dir per video; see SKILL.md for its layout):
                                           Stops if check finds a layout issue.
                                           Without out.mp4: $MOTION_RENDER_OUT_DIR or the current dir, <work name>.mp4.
   motion-render times <work>              Show how long each step of this video took, as a table
-                                          (commands from <work>/steps.jsonl, and Claude's work between them).
+                                          (commands from <work>/steps.jsonl, and the agent's work between them).
+  motion-render docs                      Print the folder of the guides (SKILL.md, references/), one line.
 
 env:
   GEMINI_API_KEY         required by narrate and bgm
@@ -484,6 +485,7 @@ const COMMANDS = new Map<string, Command>([
   ["check", { args: [1, Infinity], run: ([f, ...s]) => check(f!, s) }],
   ["build", { args: [1, 2], run: runBuild }],
   ["times", { args: [1, 1], run: ([w]) => console.log(stepsTable(resolve(w!))) }],
+  ["docs", { args: [0, 0], run: () => console.log(docsDir()) }],
 ]);
 // Commands whose time is logged in the work dir of their first argument (steps.ts). prepare writes
 // to its second.
@@ -503,6 +505,12 @@ const LOGGED = new Set([
 function version(): string {
   const v = field(readJson(fileURLToPath(new URL("../package.json", import.meta.url))), "version");
   return typeof v === "string" ? v : "unknown";
+}
+
+// The folder of the guides (SKILL.md, references/) next to this CLI: the motion-render-rich skill reads
+// them from here, wherever each skill was installed. Through a global npm link this is the real folder.
+function docsDir(): string {
+  return realpathSync(fileURLToPath(new URL("..", import.meta.url)));
 }
 
 async function main(): Promise<void> {

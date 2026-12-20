@@ -39,7 +39,7 @@ security add-generic-password -a "$USER" -s gemini-api-key -w
 export GEMINI_API_KEY="$(security find-generic-password -a "$USER" -s gemini-api-key -w)"
 ```
 
-Then restart Claude Code. A running Claude Code keeps the environment it started with.
+Then restart your agent (Claude Code or another). A running agent keeps the environment it started with.
 
 ## 3. Check the key
 
