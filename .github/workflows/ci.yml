@@ -14,7 +14,7 @@ permissions:
 jobs:
   node-suite:
     # ubuntu-latest moved to 26.04, which playwright-core 1.56.1 has no Chromium for (#46).
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - name: Checkout
@@ -47,7 +47,7 @@ jobs:
 
   skills-ref:
     # Each skill copied on its own, checked by the Agent Skills reference validator (pinned commit).
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -69,7 +69,7 @@ jobs:
     # The skill installed on its own, as an agent without the Claude Code plugin installs it (README
     # "Install"): the skills CLI copies it, npm installs its dependencies in it and links it globally,
     # then it builds a film. No secrets and no API keys, so a pull request from a fork runs it too.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read
